@@ -26,6 +26,7 @@ OILS_PLAN = {"score_thresh": 0.02, "nms_thresh": 0.22, "detections_per_img": 25,
 SOTA_MERGE = {"model_score_thresh": 0.0, "model_topk": 1000, "model_detections_per_image": 100, "remove_small_boxes": 2.0,
               "model_iou": 1e-05, "model_nms_fn": "batched_weighted_nms_model", "ensemble_iou": 0.30000000000000004,
               "ensemble_nms_fn": "batched_wbc_ensemble", "ensemble_topk": 1000, "ensemble_score_thresh": 0.0}
+OILS_MERGE = {**SOTA_MERGE, "model_iou": 0.1}
 
 PRELUDE = '''
 import hashlib, json, torch
@@ -37,7 +38,8 @@ import nndet.compat  # noqa: F401
 from nndet.core.retina import BaseRetinaNet
 from det3d.inference import patch as P
 
-B.Project = lambda project_title: SimpleNamespace(project_title=project_title)
+B.Project = lambda project_title: SimpleNamespace(project_title=project_title,  # no fold database on this host
+                                                 db=Path(COMMON_PATHS["cold_storage_folder"]) / "projects" / project_title / "cases.db")
 torch.cuda.is_available = lambda: True  # BaseInferer's construction guard; every device below is the CPU
 TILE = ("score_thresh", "nms_thresh", "detections_per_img", "topk_candidates", "remove_small_boxes")
 
@@ -169,7 +171,7 @@ emit(dict(effective(inf), plan=str(inf.winners_path("whole-scan").relative_to(ck
 
 def test_saved_cap_of_1000(tmp_path):
     code = f'''
-write_run("CAP", configs(postprocess={{**{SOTA_POST!r}, "detections_per_img": 1000, "topk_candidates_per_level": 2000}}))
+write_run("CAP", configs(postprocess={{**{SOTA_POST!r}, "detections_per_img": 1000, "topk_candidates_per_level": 2000}}), merge={SOTA_MERGE!r})
 inf = P.NNDetInferer("CAP", devices="cpu", project_title="lidc")
 inf.setup()
 emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(1100)], [0.5] * 1100, shape=(40000, 40000, 40000))))
@@ -180,13 +182,24 @@ emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(1
 
 
 def test_lidca_oils_plan_train_settings(tmp_path):
+    """Tile filter from `plan_train`; the merge from its plan. Without a plan and without the fold's data on this
+    host, setup raises (no silent nnDetection-default merge)."""
     code = f'''
-write_run("OILS", configs(plan_extra={OILS_PLAN!r}))
+ckpt = write_run("BARE", configs(plan_extra={OILS_PLAN!r}, dataset_params={{"fold": 0}}))
+try:
+    P.NNDetInferer("BARE", devices="cpu", project_title="lidc").setup()
+    missing = None
+except FileNotFoundError as error:
+    missing = str(error)
+write_run("OILS", configs(plan_extra={OILS_PLAN!r}), merge={OILS_MERGE!r})
 inf = P.NNDetInferer("OILS", devices="cpu", project_title="lidc")
 inf.setup()
-emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(30)], [0.5] * 30)))
+emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(30)], [0.5] * 30), missing=missing,
+          plan=str(ckpt.parent / "inference_plans" / "last_whole-scan.json")))
 '''
     out = run_case(tmp_path, code)
+    assert out["missing"] == (f"BARE: merge plan {out['plan']} missing and validation data for fold 0 not on this host; "
+                              "ship it with the checkpoint")
     assert out["tile"] == {"score_thresh": 0.02, "nms_thresh": 0.22, "detections_per_img": 25, "topk_candidates": 1000, "remove_small_boxes": 0}
     assert len(out["cap"]) == 25
     assert out["merge"] == {"model_score_thresh": 0.0, "model_iou": 0.1, "model_topk": 1000}
