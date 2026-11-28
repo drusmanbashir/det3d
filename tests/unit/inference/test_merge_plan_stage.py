@@ -145,7 +145,9 @@ def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_pa
     (conf / "datasets.yaml").write_text(yaml.safe_dump({"datasets": {"lidc": lidc}}))
     (conf / "best_runs.yaml").write_text(yaml.safe_dump({"yolo": {}, "pretrained": {}}))
     (conf / "organs_registry.yaml").write_text("{}\n")
-    env = dict(os.environ, FRAN_CONF=str(conf), CUDA_VISIBLE_DEVICES="")
+    repo = str(Path(__file__).resolve().parents[3])  # the checkout under test, not the installed det3d
+    env = dict(os.environ, FRAN_CONF=str(conf), CUDA_VISIBLE_DEVICES="",
+               PYTHONPATH=os.pathsep.join(filter(None, [repo, os.environ.get("PYTHONPATH")])))
     result = subprocess.run([sys.executable, "-c", f"TTA = {tta}\n" + textwrap.dedent(CODE)], env=env, cwd=conf,
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-4000:]
