@@ -92,10 +92,14 @@ def collector(tmp_path, oom_at):
     inf.inferer = SimpleNamespace(sw_batch_size=8)
     calls = []
 
-    def predict(batch):
-        calls.append((batch["case_id"], inf.inferer.sw_batch_size))
+    def run_swi(case_id):
+        calls.append((case_id, inf.inferer.sw_batch_size))
         if inf.inferer.sw_batch_size in oom_at:
             raise torch.cuda.OutOfMemoryError("stub")
+
+    def predict(batch):  # predict_inner's tile pass goes through run_swi_fitting
+        inf.run_swi = lambda vol, properties: run_swi(batch["case_id"])
+        inf.run_swi_fitting(None, None)
         Path(inf.save_states).mkdir(exist_ok=True)
         (Path(inf.save_states) / f"{batch['case_id']}_boxes.pt").write_bytes(b"")
 

@@ -349,7 +349,7 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         self.model.eval()
         if self.needs_swi(img) or self.num_tta > 0 or self.save_states is not None:  # TTA views meet in the tile box merge
             vol = img.unsqueeze(0)
-            seg, boxes, scores, labels = self.run_swi(vol, self.case_properties(batch) if self.slotted() else None)
+            seg, boxes, scores, labels = self.run_swi_fitting(vol, self.case_properties(batch) if self.slotted() else None)
             limit = self.detection_limit()
             if limit is not None:
                 keep = scores.argsort(descending=True)[:int(limit)]
@@ -361,6 +361,18 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
             return batch
         batch["raw_pred"] = self.forward_tile(img)
         return batch
+
+    def run_swi_fitting(self, vol, properties):
+        """`run_swi`, halving the tile batch on CUDA out of memory (kept for later cases) down to 1."""
+        while True:
+            try:
+                return self.run_swi(vol, properties)
+            except torch.cuda.OutOfMemoryError:
+                if self.inferer.sw_batch_size == 1:
+                    raise
+                self.inferer.sw_batch_size //= 2
+                torch.cuda.empty_cache()
+                cprint(f"{self.run_name}: CUDA out of memory, tile batch -> {self.inferer.sw_batch_size}", color="yellow")
 
 
 TILE_SETTING_KEYS = dict(score_thresh="score_thresh", nms_thresh="nms_thresh", detections_per_img="detections_per_img",
@@ -486,17 +498,7 @@ class NNDetInferer(DetPatchRetinaUNet):
                 batch = self.prepare_case(case_id, path)
                 records = json.loads((Path(reference_dir) / f"{case_id}.json").read_text())["boxes"]
                 self.write_ground_truth(case_id, records, self.case_properties(batch), label_map, gt_dir)
-                while True:
-                    try:
-                        self.predict_inner(batch)
-                        break
-                    except torch.cuda.OutOfMemoryError:
-                        if self.inferer.sw_batch_size == 1:
-                            raise
-                        self.inferer.sw_batch_size //= 2
-                        torch.cuda.empty_cache()
-                        cprint(f"{self.run_name} {case_id}: CUDA out of memory, tile batch -> "
-                               f"{self.inferer.sw_batch_size}", color="yellow")
+                self.predict_inner(batch)  # halves the tile batch on out of memory
         finally:
             self.save_states = previous
         self.check_cohort(cases, pred_dir, gt_dir)
