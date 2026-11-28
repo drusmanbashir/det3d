@@ -36,7 +36,7 @@ def test_fit_runs_merge_plan_stage_on_last_checkpoint(tmp_path, rank_zero, arch,
     trainer.project = SimpleNamespace(project_title="lidc")
     last = tmp_path / "RUN" / "checkpoints" / "last.ckpt"
     trainer.trainer = SimpleNamespace(is_global_zero=rank_zero,
-                                      checkpoint_callback=SimpleNamespace(last_model_path=str(last)),
+                                      checkpoint_callback=SimpleNamespace(dirpath=str(last.parent)),
                                       strategy=SimpleNamespace(root_device=SimpleNamespace(type="cuda", index=1)))
     built = []
 

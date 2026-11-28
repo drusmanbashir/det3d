@@ -141,7 +141,7 @@ class TrainerDet(Trainer):
     def merge_plan_stage(self):
         from det3d.inference.patch import NNDetInferer
 
-        ckpt = Path(self.trainer.checkpoint_callback.last_model_path)
+        ckpt = Path(self.trainer.checkpoint_callback.dirpath) / "last.ckpt"  # LastCheckpoint or DetectionTail
         device = self.trainer.strategy.root_device
         inferer = NNDetInferer(ckpt.parents[1].name, project_title=self.project.project_title,
                                devices=[device.index] if device.type == "cuda" else "cpu", ckpt=ckpt)
