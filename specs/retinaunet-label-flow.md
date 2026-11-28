@@ -18,7 +18,7 @@ There are two opportunities to reduce work. Remove crop-only labels once during 
 | Detection box extraction | `ignore_labels=[1]` excludes lung from connected-component boxes. Size filtering (dusting) also applies here. The per-case CSV files (sidecars) contain nodule box label `2`. The detection manifest takes its label list from the boxes and contains `[2]`. Voxel statistics report the saved map values `[0, 1, 2]`. [Box extraction](../../fran/fran/transforms/bbox_stats.py#L30) · [Detection manifest](../../fran/fran/preprocessing/labelbounded.py#L341) |
 | Saved data | The LBD worker saves the cropped voxel map as `uint8`. The detection HDF5 writer stores that same map as `lm`, alongside boxes, box labels, and a separate component-ID map (`inst`) for tracking instances. SOTA training reads HDF5 crops. Its `bbox_anchor` validation reads the saved `.pt` maps. [Map dtype and save](../../fran/fran/preprocessing/labelbounded.py#L136) · [HDF5 writer](../../fran/fran/preprocessing/hdf5_shards_det.py#L45) |
 
-The resolved SOTA run logged both `fg_labels=[2]` and `labels_all=[2]` in its train and validation plans. Those values came from the detection manifest. The saved voxel map for `lidc_0064`, shown in the epoch‑20 grid, contains `0`, `1`, and `2`, and its box sidecar contains label `2`. [W&B run](https://wandb.ai/drubashir/det3d/runs/LIDC-SOTA-F0-20261123B)
+The resolved SOTA run logged both `fg_labels=[2]` and `labels_all=[2]` in its train and validation plans. Those values came from the detection manifest. The saved voxel map for `lidc_0064`, shown in the epoch‑20 grid, contains `0`, `1`, and `2`, and its box sidecar contains label `2`. [W&B run](https://wandb.ai/drubashir/det3d/runs/LIDC-SOTA1)
 
 ## Inside a training or validation step
 

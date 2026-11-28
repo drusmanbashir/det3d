@@ -3,11 +3,11 @@
 Defect: NNDetInferer overwrote the checkpoint's tile filter, overlap, TTA and merge settings with constructor
 defaults (0.0 / 0.6 / 100 / 10000 / 0.01, overlap 0.5, 8 views, model_iou 0.1; `patch.py:373-400`), rejected
 TTA 0, and its no-TTA merge skipped the score filter (`:172`). Unit rows: the real NNDetInferer constructor and
-setup() on synthetic checkpoints carrying the saved settings of LIDC-SOTA-F0-20261123B (`postprocess` sheet,
+setup() on synthetic checkpoints carrying the saved settings of LIDC-SOTA1 (`postprocess` sheet,
 whole-scan merge plan) and LIDCA-OILS (`plan_train`); the model is a stub whose box filter is nnDetection's own
 `BaseRetinaNet.postprocess_detections_single_image`.
 
-MUTATION: restore `tile_nms_thresh=0.6` as the constructor default -> the d=6 box pair survives on LIDC-SOTA and test_lidc_sota_saved_settings reds.
+MUTATION: restore `tile_nms_thresh=0.6` as the constructor default -> the d=6 box pair survives on LIDC-SOTA1 and test_lidc_sota_saved_settings reds.
 CONTROL: an explicit `tile_nms_thresh=0.5` changes only NMS (test_override_changes_one_field).
 """
 import importlib.util
