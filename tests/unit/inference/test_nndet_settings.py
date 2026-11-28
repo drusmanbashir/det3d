@@ -4,7 +4,7 @@ Defect: NNDetInferer overwrote the checkpoint's tile filter, overlap, TTA and me
 defaults (0.0 / 0.6 / 100 / 10000 / 0.01, overlap 0.5, 8 views, model_iou 0.1; `patch.py:373-400`), rejected
 TTA 0, and its no-TTA merge skipped the score filter (`:172`). Unit rows: the real NNDetInferer constructor and
 setup() on synthetic checkpoints carrying the saved settings of LIDC-SOTA1 (`postprocess` sheet,
-whole-scan merge plan) and LIDCA-OILS (`plan_train`); the model is a stub whose box filter is nnDetection's own
+whole-scan merge plan in `inference_plans/`) and LIDCA-OILS (`plan_train`); the model is a stub whose box filter is nnDetection's own
 `BaseRetinaNet.postprocess_detections_single_image`.
 
 MUTATION: restore `tile_nms_thresh=0.6` as the constructor default -> the d=6 box pair survives on LIDC-SOTA1 and test_lidc_sota_saved_settings reds.
@@ -64,15 +64,17 @@ for cls in (P.NNDetInferer, P.DetPatchRetinaNet):
 root = Path(COMMON_PATHS["checkpoints_parent_folder"]) / "lidc" / "det3d"
 
 
-def write_run(run, configs, merge=None):
-    path = root / run / "checkpoints" / "last.ckpt"
+def write_run(run, configs, merge=None, name="last.ckpt"):
+    path = root / run / "checkpoints" / name
     path.parent.mkdir(parents=True)
     hp = {"project_title": "lidc", "configs": configs, "lr": None}
     torch.save({"epoch": 60, "state_dict": {}, "hyper_parameters": hp, "datamodule_hyper_parameters": hp}, path)
     if merge is not None:
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
         record = dict(checkpoint_sha256=sha, mode="whole-scan", parameters=merge)
-        (path.parent / f"inference_plan_{sha}_whole-scan.json").write_text(json.dumps(record))
+        plan = path.parent / "inference_plans" / f"{path.stem}_whole-scan.json"
+        plan.parent.mkdir()
+        plan.write_text(json.dumps(record))
     return path
 
 
@@ -144,6 +146,25 @@ emit(dict(effective(inf), score=kept(net, [cube(0), cube(100)], [0.019, 0.021]),
     assert out["nms_below"] == [0.8, 0.9]
     assert out["nms_above"] == [0.9]
     assert len(out["cap"]) == 100
+
+
+def test_merge_plan_beside_pinned_stem_and_lookup_ignores_it(tmp_path):
+    """inference_run.md Acceptance 9 (artifact half): setup loads `inference_plans/<stem>_whole-scan.json`;
+    fran's checkpoint lookup returns only the checkpoint. MUTATION: the old `inference_plan_<sha>_<mode>.json`
+    beside the checkpoint -> the plan is not found, merge falls back to model_iou 0.1 and this reds."""
+    code = f'''
+from fran.trainers.helpers import run_checkpoints
+ckpt = write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}),
+                 merge={SOTA_MERGE!r}, name="epoch0047-snapshot.ckpt")
+inf = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc", ckpt=ckpt)
+inf.setup()
+emit(dict(effective(inf), plan=str(inf.winners_path("whole-scan").relative_to(ckpt.parent)),
+          lookup=[p.name for p in run_checkpoints("SOTA")]))
+'''
+    out = run_case(tmp_path, code)
+    assert out["plan"] == "inference_plans/epoch0047-snapshot_whole-scan.json"
+    assert out["merge"] == {"model_score_thresh": 0.0, "model_iou": 1e-05, "model_topk": 1000}
+    assert out["lookup"] == ["epoch0047-snapshot.ckpt"]
 
 
 def test_saved_cap_of_1000(tmp_path):
