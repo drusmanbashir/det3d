@@ -1,6 +1,5 @@
 from copy import deepcopy
 from pathlib import Path
-
 from det3d.inference.patch import DetPatchRetinaNet, DetPatchRetinaUNet
 from det3d.inference.post import BoxRd, Offd, SaveDetOutputd, det_output_paths
 from fran.inference import helpers
@@ -203,7 +202,7 @@ if __name__ == "__main__":
 # %%
 # SECTION:-------------------- LIDC cascade — 0 config -------------------------------------------------------------------
     run_w = "TOTALSEG-NJUGU"
-    run_p = "LIDCA-GYRO"
+    run_p = "LIDC-PANGS"
     localiser_labels = [6]
     project_title = "lidca"
 
