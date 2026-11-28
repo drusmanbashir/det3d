@@ -34,7 +34,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="RetinaUNet cascade inference")
-    parser.add_argument("--run-w", default=None, help="FRAN localiser run name")
+    parser.add_argument("--run-w", default=None, help="FRAN or NVSEG-* localiser run name")
     parser.add_argument("--run-p", required=True, help="RetinaUNet det run name")
     parser.add_argument("--project", default="lidca")
     parser.add_argument("--output", type=Path, required=True,

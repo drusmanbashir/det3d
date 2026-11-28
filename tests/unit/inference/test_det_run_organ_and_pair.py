@@ -8,8 +8,14 @@ pinned checkpoints (KeyError); the det cascades checked the localiser pair only 
 `resolve_localiser_labels` on synthetic pinned checkpoints (the TSL region table is a stub), and the real `DetSegBBoxCascadeInferer` /
 `DetBBoxCascadeInferer` constructors with counting stubs at fran's checkpoint loaders.
 
+best_runs.md Acceptance 10 (det part): both det cascades accept NVSEG-CT, prompt only the organ's labels and crop from
+its map at the map's spacing; the CLI helper takes an NVSEG `--run-w`. The NVSEG network is a stub `predict_postprocess`
+returning a 2 mm label map; the bundle's weights are a placeholder, never loaded.
+
 MUTATION: `_infer_common` back to `canonical_mnemonic(...["configs"]["mnemonic"])` -> test_labels_from_membership reds
 (KeyError 'mnemonic').
+MUTATION: fran `CascadeInferer.extract_fg_bboxes` back to `get_patch_spacing(self.W.ckpt)` -> test_nvseg_det_cascades
+reds (the placeholder weights are no FRAN checkpoint).
 CONTROL: a FRAN localiser passes the pair check and reaches the first checkpoint load.
 """
 from test_organ_keep_det import run_case
@@ -60,7 +66,48 @@ out = dict(seg=attempt(DetSegBBoxCascadeInferer, "TSL-3MM"), box=attempt(DetBBox
            fran=attempt(DetSegBBoxCascadeInferer, "RUN-N"))
 """)
     assert out == {
-        "seg": ["ValueError", "localiser TSL:TSL-3MM unsupported for DetSegBBoxCascadeInferer; supported: ['FRAN']", 0],
-        "box": ["ValueError", "localiser TSL:TSL-3MM unsupported for DetBBoxCascadeInferer; supported: ['FRAN']", 0],
+        "seg": ["ValueError", "localiser TSL:TSL-3MM unsupported for DetSegBBoxCascadeInferer; supported: ['FRAN', 'NVSEG']", 0],
+        "box": ["ValueError", "localiser TSL:TSL-3MM unsupported for DetBBoxCascadeInferer; supported: ['FRAN', 'NVSEG']", 0],
         "fran": ["RuntimeError", "checkpoint touched", 1],
     }
+
+
+def test_nvseg_det_cascades(tmp_path):
+    """Both det cascades with NVSEG-CT: an NVSegInferer stage prompted with the lobes only, the crop is the lobe union
+    of its 2 mm map at 2 mm; `resolve_localiser_labels` gives the organ's best_runs NVSEG labels."""
+    out = run_case(tmp_path, """
+import hashlib
+import fran.inference.nvseg as N
+from det3d.inference.cascade import DetBBoxCascadeInferer, DetSegBBoxCascadeInferer
+import det3d.run.inference._infer_common as IC
+bundle = Path(COMMON_PATHS["cold_storage_folder"]) / "pretrained/nvseg/ct"
+bundle.mkdir(parents=True)
+(bundle / "model.safetensors").write_bytes(b"weights")
+(bundle / "MANIFEST.yaml").write_text(json.dumps({"weights": "model.safetensors", "sha256": hashlib.sha256(b"weights").hexdigest()}))
+channels = {"0": "background", "5": "right kidney", "28": "left lung upper lobe", "29": "left lung lower lobe"}
+(bundle / "metadata.json").write_text(json.dumps({"network_data_format": {
+    "inputs": {"image": {"spatial_shape": [96, 96, 96]}}, "outputs": {"pred": {"channel_def": channels}}}}))
+N.Project = H.Project
+lm = torch.zeros(1, 40, 40, 40, dtype=torch.uint8)
+lm[0, 5:15, 5:15, 5:15] = 28
+lm[0, 5:15, 25:35, 5:15] = 29
+lm[0, 25:35, 25:35, 25:35] = 5
+loc_map = MetaTensor(lm, affine=torch.diag(torch.tensor([2.0, 2.0, 2.0, 1.0])))
+prompts = []
+N.NVSegInferer.predict_postprocess = lambda self, data: prompts.append(list(self.label_prompt)) or [{"pred": loc_map}]
+write_run("RUN-D", dict(plan("pd", "lidc"), fg_labels=[1, 2]), arch="retinaunet")
+reference = [[s.start, s.stop] for s in H.bbox_from_localiser_pred({"pred": loc_map}, [28, 29], [2.0, 2.0, 2.0], "lung")]
+args = SimpleNamespace(run_w="NVSEG-CT", run_p="RUN-D", localiser_labels=None, lung_localiser=False)
+labels = IC.resolve_localiser_labels(args)
+out = dict(labels=labels, reference=reference)
+for cls in (DetSegBBoxCascadeInferer, DetBBoxCascadeInferer):
+    En = cls("NVSEG-CT", "RUN-D", labels, PREDS.parent / "out", devices=[0], project_title="tproj")
+    bbox = En.extract_fg_bboxes([{"image": None}])[0]
+    out[cls.__name__] = dict(stage=type(En.W).__name__, names=En.W.labels, bbox=[[s.start, s.stop] for s in bbox])
+out["prompts"] = prompts
+""")
+    assert out["labels"] == [28, 29]
+    assert out["prompts"] == [[28, 29], [28, 29]]
+    for name in ("DetSegBBoxCascadeInferer", "DetBBoxCascadeInferer"):
+        assert out[name] == {"stage": "NVSegInferer", "names": ["left lung upper lobe", "left lung lower lobe"],
+                             "bbox": out["reference"]}, name
