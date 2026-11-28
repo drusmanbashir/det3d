@@ -132,6 +132,22 @@ class TrainerDet(Trainer):
             f"  valid: {type(valid_mgr).__name__} — {valid_mgr}"
         )
 
+    def fit(self, *, ckpt_path=None):
+        """Train, then (Retina U-Net, global rank 0, on its own device) the merge-plan stage of `last.ckpt`."""
+        super().fit(ckpt_path=ckpt_path)
+        if self.trainer.is_global_zero and self.configs["model_params"]["arch"].lower() == "retinaunet":
+            self.merge_plan_stage()
+
+    def merge_plan_stage(self):
+        from det3d.inference.patch import NNDetInferer
+
+        ckpt = Path(self.trainer.checkpoint_callback.last_model_path)
+        device = self.trainer.strategy.root_device
+        inferer = NNDetInferer(ckpt.parents[1].name, project_title=self.project.project_title,
+                               devices=[device.index] if device.type == "cuda" else "cpu", ckpt=ckpt)
+        inferer.setup()  # absent plan: the stage runs here
+        return inferer.winners_path("whole-scan")
+
     def lightning_kwargs(self) -> dict:
         nndet = self.configs["nndet"]
         precision = nndet.get("precision")  # blank or absent in older checkpoints: bf16-mixed

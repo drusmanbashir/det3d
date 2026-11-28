@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 import subprocess
 from collections import Counter
 from functools import cached_property
@@ -11,6 +12,7 @@ import nibabel as nib
 import numpy as np
 import torch
 from det3d.geometry.nndet_boxes import from_nndet, offset_nndet_xyxyzz_boxes, to_nndet
+from det3d.inference.merge_plan import reference_records, validation_cases
 from det3d.inference.transforms import LoadInferImaged
 from det3d.managers.retinanet import RetinaNetManager
 from det3d.managers.retinaunet import RetinaUNetManager
@@ -410,8 +412,10 @@ class NNDetInferer(DetPatchRetinaUNet):
             self.num_tta = self.mirror_views
         for key, value in self.tile_settings.items():
             setattr(self.model.net, key, value)
-        if self.winners_path("whole-scan").is_file():
-            self.load_winners("whole-scan")
+        path = self.winners_path("whole-scan")
+        if not path.is_file() or json.loads(path.read_text())["checkpoint_sha256"] != self.checkpoint_sha256:
+            self.merge_plan_stage("whole-scan")
+        self.load_winners("whole-scan")
         self.merge_settings.update(self.merge_overrides)
 
     def detection_limit(self):
@@ -457,7 +461,7 @@ class NNDetInferer(DetPatchRetinaUNet):
                 raise ValueError(f"{case_id}: label={label}, label_map={label_map}")
             boxes.append(NNDetInferer.transform_box(record["bbox_xyzxyz"], transform))
             classes.append(label_map[label])
-        boxes = to_nndet(torch.as_tensor(np.asarray(boxes), dtype=torch.float32))
+        boxes = to_nndet(torch.as_tensor(np.asarray(boxes, dtype=np.float32).reshape(-1, 6)))
         folder = Path(gt_dir)
         folder.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=folder, delete=False) as temp:
@@ -466,18 +470,70 @@ class NNDetInferer(DetPatchRetinaUNet):
 
     @torch.inference_mode()
     def collect_states(self, cases, pred_dir, gt_dir, reference_dir, label_map):
-        """Collect states and GT for a mapping of case IDs to image paths after setup()."""
+        """Collect states and GT for a mapping of case IDs to image paths after setup(). A case whose state and
+        GT exist is skipped; CUDA out of memory halves the tile batch and retries, at batch 1 it raises."""
+        from nndet.inference.ensembler.detection import BoxEnsemblerSelective
+
+        done = set(BoxEnsemblerSelective.get_case_ids(pred_dir))
         previous = self.save_states
         self.save_states = pred_dir
         try:
             for case_id, path in tqdm(cases.items(), unit="scan"):
+                if case_id in done and (Path(gt_dir) / f"{case_id}_boxes_gt.npz").is_file():
+                    continue
                 batch = self.prepare_case(case_id, path)
                 records = json.loads((Path(reference_dir) / f"{case_id}.json").read_text())["boxes"]
                 self.write_ground_truth(case_id, records, self.case_properties(batch), label_map, gt_dir)
-                self.predict_inner(batch)
+                while True:
+                    try:
+                        self.predict_inner(batch)
+                        break
+                    except torch.cuda.OutOfMemoryError:
+                        if self.inferer.sw_batch_size == 1:
+                            raise
+                        self.inferer.sw_batch_size //= 2
+                        torch.cuda.empty_cache()
+                        cprint(f"{self.run_name} {case_id}: CUDA out of memory, tile batch -> "
+                               f"{self.inferer.sw_batch_size}", color="yellow")
         finally:
             self.save_states = previous
         self.check_cohort(cases, pred_dir, gt_dir)
+
+    def merge_plan_stage(self, mode="whole-scan"):
+        """Sweep the merge plan of this checkpoint on its validation fold and write `winners_path(mode)`.
+        Per-case states and references stay in `inference_plans/_stage/<stem>_<mode>/` until it succeeds."""
+        if mode != "whole-scan":
+            raise NotImplementedError(f"mode={mode!r}: only the whole-scan stage exists")
+        path = self.winners_path(mode)
+        fold = self.dataset_params["fold"]
+        plan = self.params["configs"]["plan_train"]
+        try:
+            cases = validation_cases(self.project, plan, fold)
+        except FileNotFoundError as error:
+            raise FileNotFoundError(f"{self.run_name}: merge plan {path} missing and validation data for fold {fold} "
+                                    "not on this host; ship it with the checkpoint") from error
+        stage = path.parent / "_stage" / path.stem
+        owner = stage / "checkpoint_sha256"
+        if stage.is_dir() and (not owner.is_file() or owner.read_text() != self.checkpoint_sha256):
+            shutil.rmtree(stage)
+        (stage / "references").mkdir(parents=True, exist_ok=True)
+        owner.write_text(self.checkpoint_sha256)
+        label_map = {label: index for index, label in enumerate(plan["fg_labels"])}
+        cprint(f"{self.run_name}: merge-plan stage {path.name} start, fold {fold}, {len(cases)} cases, "
+               f"tile batch {self.inferer.sw_batch_size}", color="cyan")
+        for case_id, case in cases.items():
+            reference = stage / "references" / f"{case_id}.json"
+            if not reference.is_file():
+                records = reference_records(case["lm"], case["remapping"], plan["fg_labels"])
+                reference.with_suffix(".tmp").write_text(json.dumps({"boxes": records}))
+                reference.with_suffix(".tmp").replace(reference)
+        images = {case_id: case["image"] for case_id, case in cases.items()}
+        self.collect_states(images, stage / "states", stage / "gt", stage / "references", label_map)
+        record = self.sweep(images, stage / "states", stage / "gt", label_map, mode)
+        shutil.rmtree(stage)
+        cprint(f"{self.run_name}: merge-plan stage {path.name} done, tile batch {self.inferer.sw_batch_size}, "
+               f"{record['metric']}={record['score']:.4f}", color="cyan")
+        return record
 
     @staticmethod
     def check_cohort(case_ids, pred_dir, gt_dir):
