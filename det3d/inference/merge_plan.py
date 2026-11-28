@@ -10,6 +10,8 @@ from label_analysis.geometry_itk import LabelMapGeometryITK
 
 from det3d.geometry.lmg import voxel_start_size_to_xyzxyz
 
+DUSTING_THRESHOLD_MM = 1.0  # label_analysis dust: PCA major axis below it is removed, flat blobs kept
+
 
 def validation_cases(project, plan, fold):
     """{case_id: {image, lm, remapping}} for the validation ids of `fold` over the plan's datasources
@@ -32,9 +34,9 @@ def validation_cases(project, plan, fold):
     return cases
 
 
-def reference_records(lm_path, remapping, fg_labels):
+def reference_records(lm_path, remapping, fg_labels, dusting_threshold=DUSTING_THRESHOLD_MM):
     """Native voxel-edge XYZXYZ box and label of every connected component of each label in `fg_labels`, after
-    `remapping` (labels it does not name keep their value)."""
+    `remapping` (labels it does not name keep their value) and label_analysis dust at `dusting_threshold` mm."""
     lm = sitk.ReadImage(str(lm_path))
     stats = sitk.LabelShapeStatisticsImageFilter()
     stats.Execute(sitk.Cast(lm, sitk.sitkUInt16))
@@ -46,6 +48,7 @@ def reference_records(lm_path, remapping, fg_labels):
     if not any(change.values()):
         return []
     geometry = LabelMapGeometryITK(lm, compute_feret=False)
+    geometry.dust(dusting_threshold)
     records = [dict(bbox_xyzxyz=voxel_start_size_to_xyzxyz(row.bbox), label=int(row.label_org))
                for row in geometry.nbrhoods.itertuples()]
     return records

@@ -12,7 +12,7 @@ import nibabel as nib
 import numpy as np
 import torch
 from det3d.geometry.nndet_boxes import from_nndet, offset_nndet_xyxyzz_boxes, to_nndet
-from det3d.inference.merge_plan import reference_records, validation_cases
+from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM, reference_records, validation_cases
 from det3d.inference.transforms import LoadInferImaged
 from det3d.managers.retinanet import RetinaNetManager
 from det3d.managers.retinaunet import RetinaUNetManager
@@ -228,14 +228,14 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
 
     def swi_predictor(self, win_data, unravel_slice):
         """Predict every mirror view (inference_tta); the seg is the mean over views.
-        Without TTA boxes are tile-weighted into one pool; with TTA each view goes to
-        its own nnDetection BoxEnsemblerSelective model slot."""
+        With TTA, or when saving states, each view goes to its own nnDetection BoxEnsemblerSelective model slot
+        (TTA 0: the identity view in one slot); otherwise boxes are tile-weighted into one pool."""
         from det3d.inference.mirror_tta import mirror_tta_step
 
         device_type = win_data.device.type
         with torch.autocast(device_type, enabled=device_type == "cuda"):
             views, seg = mirror_tta_step(self.model.net, win_data, self.num_tta)
-        if self.num_tta > 0:
+        if self.slotted():
             origins = [self.tile_origin(entry) for entry in unravel_slice]
             batch = {"tile_origin": list(zip(*origins)), "data": win_data}
             for t, pred in enumerate(views):
@@ -321,17 +321,19 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
             name = f"{case_id}_{ensembler.ID}.pt"
             (Path(temp) / name).replace(folder / name)
 
+    def slotted(self):
+        """Boxes go to per-view ensembler slots: mirror TTA, or saved states (the stage's sweep reads them)."""
+        return self.num_tta > 0 or self.save_states is not None
+
     def run_swi(self, img, properties=None):
         self._box_acc = []
         spatial = tuple(int(v) for v in img.shape[-3:])
-        if self.num_tta > 0:
+        if self.slotted():
             if properties is None:
                 properties = self.case_properties({"image": img})
             self._ensembler = self.make_tta_ensembler(spatial, properties)
-        elif self.save_states is not None:
-            raise ValueError(f"save_states={self.save_states} requires mirror slots, num_tta={self.num_tta}")
         stitched_seg = self.inferer(inputs=img, network=self.swi_predictor)
-        if self.num_tta > 0:
+        if self.slotted():
             if self.save_states is not None:
                 self.save_ensembler_state(self._ensembler)
             boxes, scores, labels = self.merge_tta_views(self._ensembler)
@@ -347,7 +349,7 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         self.model.eval()
         if self.needs_swi(img) or self.num_tta > 0 or self.save_states is not None:  # TTA views meet in the tile box merge
             vol = img.unsqueeze(0)
-            seg, boxes, scores, labels = self.run_swi(vol, self.case_properties(batch) if self.num_tta > 0 else None)
+            seg, boxes, scores, labels = self.run_swi(vol, self.case_properties(batch) if self.slotted() else None)
             limit = self.detection_limit()
             if limit is not None:
                 keep = scores.argsort(descending=True)[:int(limit)]
@@ -524,12 +526,12 @@ class NNDetInferer(DetPatchRetinaUNet):
         for case_id, case in cases.items():
             reference = stage / "references" / f"{case_id}.json"
             if not reference.is_file():
-                records = reference_records(case["lm"], case["remapping"], plan["fg_labels"])
+                records = reference_records(case["lm"], case["remapping"], plan["fg_labels"], DUSTING_THRESHOLD_MM)
                 reference.with_suffix(".tmp").write_text(json.dumps({"boxes": records}))
                 reference.with_suffix(".tmp").replace(reference)
         images = {case_id: case["image"] for case_id, case in cases.items()}
         self.collect_states(images, stage / "states", stage / "gt", stage / "references", label_map)
-        record = self.sweep(images, stage / "states", stage / "gt", label_map, mode)
+        record = self.sweep(images, stage / "states", stage / "gt", label_map, mode, DUSTING_THRESHOLD_MM)
         shutil.rmtree(stage)
         cprint(f"{self.run_name}: merge-plan stage {path.name} done, tile batch {self.inferer.sw_batch_size}, "
                f"{record['metric']}={record['score']:.4f}", color="cyan")
@@ -563,8 +565,9 @@ class NNDetInferer(DetPatchRetinaUNet):
             raise ValueError(f"mode={mode!r}, expected 'whole-scan' or 'cascade'")
         return self.source_checkpoint.parent / "inference_plans" / f"{self.source_checkpoint.stem}_{mode}.json"
 
-    def sweep(self, case_ids, pred_dir, gt_dir, label_map, mode="whole-scan"):
-        """Score the upstream sweep on the exact cohort. mode accepts 'whole-scan' or 'cascade'."""
+    def sweep(self, case_ids, pred_dir, gt_dir, label_map, mode="whole-scan", dusting_threshold=None):
+        """Score the upstream sweep on the exact cohort. mode accepts 'whole-scan' or 'cascade';
+        dusting_threshold (mm) of the references is recorded (None: references not built by the stage)."""
         from nndet.inference.ensembler.detection import BoxEnsemblerSelective
         from nndet.inference.sweeper import BoxSweeper
 
@@ -587,7 +590,8 @@ class NNDetInferer(DetPatchRetinaUNet):
         epoch = torch.load(self.source_checkpoint, map_location="cpu", weights_only=False)["epoch"]
         record = dict(checkpoint_sha256=self.checkpoint_sha256, mode=mode, epoch=epoch,
                       det3d_commit=commit, case_ids=sorted(case_ids), case_count=len(case_ids),
-                      label_map=label_map, metric=self.target_metric, score=score,
+                      label_map=label_map, reference_dusting_threshold_mm=dusting_threshold,
+                      metric=self.target_metric, score=score,
                       parameters={k: v.__name__ if callable(v) else v for k, v in state.items()})
         path.parent.mkdir(exist_ok=True)
         with NamedTemporaryFile("w", dir=path.parent, delete=False) as temp:

@@ -7,6 +7,8 @@ memory at 8 retries the case at 4; at 1 it raises; finished cases are skipped on
 
 MUTATION: `nnz_allowed=False` in validation_cases -> the nodule-free case drops and test_cases_are_the_fold_ids reds.
 MUTATION: components before the remap -> the touching 3|5 pair gives two boxes and test_references reds.
+MUTATION: no dust -> the 0.2 mm blob survives; dropping one-voxel-thick blobs -> the single-slice nodule goes
+(test_references_dust_below_1mm_keeps_flat reds either way).
 """
 import sqlite3
 from pathlib import Path
@@ -126,3 +128,16 @@ def test_out_of_memory_at_batch_1_raises(tmp_path):
     with pytest.raises(torch.cuda.OutOfMemoryError):
         inf.collect_states({"a": "a.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0})
     assert [batch for _, batch in calls] == [8, 4, 2, 1]
+
+
+def test_references_dust_below_1mm_keeps_flat(tmp_path):
+    """label_analysis dust at merge_plan.DUSTING_THRESHOLD_MM (1 mm, PCA major axis); flat blobs are kept."""
+    lm = np.zeros((40, 40, 40), np.uint8)
+    lm[2:22, 2:22, 2:22] = 3     # 2 mm cube: kept
+    lm[30:32, 30:32, 30:32] = 3  # 0.2 mm cube: major axis below 1 mm, removed
+    lm[2:22, 25:38, 30:31] = 4   # single-slice nodule, major axis above 1 mm: kept
+    path = tmp_path / "lm.nii.gz"
+    nib.save(nib.Nifti1Image(lm, np.diag([0.1, 0.1, 0.1, 1])), path)
+    records = merge_plan.reference_records(path, PLAN["remapping_source"][0], PLAN["fg_labels"])
+    assert merge_plan.DUSTING_THRESHOLD_MM == 1.0
+    assert sorted(tuple(r["bbox_xyzxyz"]) for r in records) == [(2, 2, 2, 22, 22, 22), (2, 25, 30, 22, 38, 31)]

@@ -8,6 +8,7 @@ without its lms raises the missing-data error; the checkpoint lookup lists only 
 
 MUTATION: drop the stage call from setup -> load_winners finds no artifact and the first row reds.
 MUTATION: drop the checkpoint_sha256 comparison from setup -> load_winners raises on the changed checkpoint.
+MUTATION: restore `num_tta > 0` as the only slot condition -> the tta 0 row raises "requires mirror slots" or finds no states.
 """
 import importlib.util
 import json
@@ -17,6 +18,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
 import yaml
 
 FRAN_ROOT = Path(importlib.util.find_spec("fran").submodule_search_locations[0]).parent
@@ -83,7 +85,7 @@ with sqlite3.connect(project.db) as conn:
 plan = {"plan_name": "p", "datasources": "lidc", "remapping_source": [{1: 1, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2}],
         "remapping_lbd_rbd": None, "remapping_train": None, "merge_imported_labels": None, "mode": "lbd",
         "spacing": [1, 1, 1], "patch_size": [16, 16, 8], "fg_labels": [2]}
-configs = {"plan_train": plan, "dataset_params": {"fold": 0, "inference_tta": 8, "inference_overlap": 0.5},
+configs = {"plan_train": plan, "dataset_params": {"fold": 0, "inference_tta": TTA, "inference_overlap": 0.5},
            "model_params": {"arch": "retinaunet", "compiled": 0}, "postprocess": POST}
 ckpt = Path(COMMON_PATHS["checkpoints_parent_folder"]) / "lidcproj" / "det3d" / "RUN" / "checkpoints" / "last.ckpt"
 ckpt.parent.mkdir(parents=True)
@@ -107,7 +109,7 @@ inf = setup()
 artifact = inf.winners_path("whole-scan")
 record = json.loads(artifact.read_text())
 out["first"] = dict(runs=len(runs), plan=str(artifact.relative_to(ckpt.parent)), sha=record["checkpoint_sha256"] == sha,
-                    cases=record["case_ids"], label_map=record["label_map"], stage_left=(ckpt.parent / "inference_plans" / "_stage").exists() and any((ckpt.parent / "inference_plans" / "_stage").iterdir()),
+                    cases=record["case_ids"], label_map=record["label_map"], dust=record["reference_dusting_threshold_mm"], stage_left=(ckpt.parent / "inference_plans" / "_stage").exists() and any((ckpt.parent / "inference_plans" / "_stage").iterdir()),
                     merge_iou=inf.inference_params()["model_iou"] == record["parameters"]["model_iou"])
 setup()
 out["second_runs"] = len(runs)
@@ -122,12 +124,15 @@ try:
 except FileNotFoundError as error:
     out["missing"] = str(error)
 out["artifact_path"] = str(artifact)
+out["num_tta"] = inf.num_tta
 out["lookup"] = [p.name for p in run_checkpoints("RUN")]
 print("JSON=" + json.dumps(out))
 '''
 
 
-def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_path):
+@pytest.mark.parametrize("tta", [8, 0])
+def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_path, tta):
+    """tta 0: the identity view is saved as one state slot and swept (ruling: the stage runs unattended)."""
     store = tmp_path / "store"
     conf = tmp_path / "conf"
     conf.mkdir()
@@ -141,14 +146,15 @@ def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_pa
     (conf / "best_runs.yaml").write_text(yaml.safe_dump({"yolo": {}, "pretrained": {}}))
     (conf / "organs_registry.yaml").write_text("{}\n")
     env = dict(os.environ, FRAN_CONF=str(conf), CUDA_VISIBLE_DEVICES="")
-    result = subprocess.run([sys.executable, "-c", textwrap.dedent(CODE)], env=env, cwd=conf,
+    result = subprocess.run([sys.executable, "-c", f"TTA = {tta}\n" + textwrap.dedent(CODE)], env=env, cwd=conf,
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-4000:]
     out = json.loads([ln for ln in result.stdout.splitlines() if ln.startswith("JSON=")][-1][5:])
     assert out["first"] == dict(runs=1, plan="inference_plans/last_whole-scan.json", sha=True, cases=["a", "free"],
-                                label_map={"2": 0}, stage_left=False, merge_iou=True)
+                                label_map={"2": 0}, dust=1.0, stage_left=False, merge_iou=True)
     assert out["second_runs"] == 1
     assert out["changed"] == dict(runs=2, sha=True)
     assert out["missing"] == (f"RUN: merge plan {out['artifact_path']} missing and validation data for fold 0 "
                               "not on this host; ship it with the checkpoint")
     assert out["lookup"] == ["last.ckpt"]
+    assert out["num_tta"] == tta
