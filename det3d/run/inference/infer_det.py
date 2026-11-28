@@ -79,7 +79,7 @@ if __name__ == "__main__":
         help="retinanet: bbox sidecar only; retinaunet: bbox sidecar + pred_seg NIfTI.",
     )
     parser.add_argument("--project", default=None, help="FRAN project title (required for retinaunet).")
-    parser.add_argument("--run-w", default=None, help="TotalSeg whole-image localiser run id.")
+    parser.add_argument("--run-w", default=None, help="FRAN or NVSEG-* localiser run id.")
     parser.add_argument(
         "--localiser-labels",
         nargs="+",
