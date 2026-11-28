@@ -5,7 +5,7 @@ import numpy as np
 import torch
 import torchvision
 import wandb
-from fran.callback.wandb.wandb import WandbImageGridCallback, _annotate_wandb_grid_image
+from fran.callback.wandb.callbacks import WandbImageGridCallback, _annotate_wandb_grid_image
 from utilz.stringz import info_from_filename
 
 from det3d.geometry.nndet_boxes import from_nndet

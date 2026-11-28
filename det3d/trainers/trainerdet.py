@@ -9,7 +9,7 @@ from det3d.geometry.nndet_boxes import from_nndet
 from det3d.detection.retinanet_detector2 import RetinaNetDetector2
 from fran.callback.debug_epoch_limit import DebugEpochBatchLimit
 from fran.configs.workbook import apply_finetuning
-from fran.managers.wandb.wandb import DET3D_WANDB_WORKSPACE
+from fran.managers.wandb.manager import DET3D_WANDB_WORKSPACE
 from fran.preprocessing.helpers import import_h5py
 from fran.trainers.trainer import Trainer
 from lightning.fabric import Fabric
