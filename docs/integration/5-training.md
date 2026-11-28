@@ -96,7 +96,7 @@ flowchart TB
 
 **Rationale.** No stated rationale found in the nnDetection paper, its supplement or repository.
 
-**det3d today.** `TrainerDet`: top two by `val0_metric` every 5 epochs, plus permanent snapshots at the resolved quarter-run interval by default. With an enabled tail, best and permanent checkpoints retain the raw model, and `last.ckpt` contains averaged inference weights and separate raw resume weights. `TrainerDetRT` (the launchers' default): no validation, checkpoints by lowest training loss. Inference takes one checkpoint by run id.
+**det3d today.** `TrainerDet`: top two by `val0_metric` every 5 epochs, plus permanent snapshots at the resolved quarter-run interval by default. Without a tail, fran `LastCheckpoint` rewrites `last.ckpt` at every training-epoch end, after validation, and at train end, so a finished run's `last.ckpt` is its final epoch. With an enabled tail, `DetectionTail` owns `last.ckpt`: averaged inference weights and separate raw resume weights; best and permanent checkpoints retain the raw model. `TrainerDetRT` (the launchers' default): no validation, checkpoints by lowest training loss. Inference takes one checkpoint by run id.
 
 **Home.** fran `Trainer.init_cbs`, with the monitor and cadence set by `TrainerDet` / `TrainerDetRT` class attributes; checkpoint lookup `checkpoint_from_model_id` used by `D/run/inference/infer_det.py`.
 
