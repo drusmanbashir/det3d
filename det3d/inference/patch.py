@@ -502,10 +502,10 @@ class NNDetInferer(DetPatchRetinaUNet):
         return digest.hexdigest()
 
     def winners_path(self, mode):
-        """mode accepts 'whole-scan' or 'cascade', each with a separate winners file."""
+        """`<run>/checkpoints/inference_plans/<ckpt stem>_<mode>.json`; mode 'whole-scan' or 'cascade'."""
         if mode not in ("whole-scan", "cascade"):
             raise ValueError(f"mode={mode!r}, expected 'whole-scan' or 'cascade'")
-        return self.source_checkpoint.parent / f"inference_plan_{self.checkpoint_sha256}_{mode}.json"
+        return self.source_checkpoint.parent / "inference_plans" / f"{self.source_checkpoint.stem}_{mode}.json"
 
     def sweep(self, case_ids, pred_dir, gt_dir, label_map, mode="whole-scan"):
         """Score the upstream sweep on the exact cohort. mode accepts 'whole-scan' or 'cascade'."""
@@ -533,6 +533,7 @@ class NNDetInferer(DetPatchRetinaUNet):
                       det3d_commit=commit, case_ids=sorted(case_ids), case_count=len(case_ids),
                       label_map=label_map, metric=self.target_metric, score=score,
                       parameters={k: v.__name__ if callable(v) else v for k, v in state.items()})
+        path.parent.mkdir(exist_ok=True)
         with NamedTemporaryFile("w", dir=path.parent, delete=False) as temp:
             json.dump(record, temp, indent=2, allow_nan=False)
             temp.write("\n")
