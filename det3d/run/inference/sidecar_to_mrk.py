@@ -3,7 +3,7 @@
 
 Two sidecar forms: the inference sidecar dict (`case_id`, `source_image`, `predictions`), and the plain box list
 (`[{bbox_xyzxyz, label, score}, ...]`, voxel-edge boxes of the case image) written by the nnDetection full-scan and
-the SDE lung cascade; a list needs `--images` (folder holding `<case>.nii.gz`). Other JSON files are skipped."""
+the SDE lung cascade; a list needs `--images` (folder holding `<case>.nii.gz`), which also replaces a dict's moved `source_image`. Other JSON files are skipped."""
 import argparse
 import json
 from pathlib import Path
@@ -26,6 +26,8 @@ def as_sidecar(sidecar_fn, images):
     """The sidecar dict for `sidecar_fn`, or None when the file holds no boxes."""
     data = json.loads(sidecar_fn.read_text())
     if isinstance(data, dict) and "predictions" in data:
+        if images is not None and not Path(data["source_image"]).is_file():
+            data["source_image"] = str(Path(images) / f"{data['case_id']}.nii.gz")
         return data
     if not (isinstance(data, list) and all(isinstance(r, dict) and "bbox_xyzxyz" in r for r in data)):
         return None
