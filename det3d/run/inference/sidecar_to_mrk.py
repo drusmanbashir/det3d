@@ -33,10 +33,13 @@ def as_sidecar(sidecar_fn, images):
         return None
     if images is None:
         raise SystemExit(f"{sidecar_fn}: a box-list sidecar needs --images")
+    # A per-view sidecar `<case>_<view>.json` belongs to image `<case>.nii.gz`: drop trailing `_` parts until found.
     case_id = sidecar_fn.stem
+    while not (Path(images) / f"{case_id}.nii.gz").is_file():
+        if "_" not in case_id:
+            raise SystemExit(f"{sidecar_fn}: no image <case>.nii.gz under {images}")
+        case_id = case_id.rsplit("_", 1)[0]
     image = Path(images) / f"{case_id}.nii.gz"
-    if not image.is_file():
-        raise SystemExit(f"{sidecar_fn}: image not found: {image}")
     predictions = [{"bbox_voxel_full": r["bbox_xyzxyz"], "label": r["label"], "score": r["score"]} for r in data]
     return {"case_id": case_id, "source_image": str(image), "predictions": predictions}
 
