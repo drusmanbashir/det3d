@@ -42,7 +42,8 @@ class ToyNet(torch.nn.Module):  #AI
 def make_inferer(num_tta):  #AI
     inf = DetPatchRetinaUNet.__new__(DetPatchRetinaUNet)
     inf.model = type("M", (), {"net": ToyNet()})()
-    inf.num_tta = num_tta
+    inf.mirror_axes = DetPatchRetinaUNet.MIRROR_AXES_BY_TTA[num_tta]
+    inf.save_views = False
     spatial = tuple(slice(0, s) for s in SHAPE)
     inf.inferer = lambda inputs, network, device=None: network(inputs, [(slice(None), slice(None)) + spatial])
     return inf
@@ -114,11 +115,13 @@ def test_saved_mirror_predictions_are_unflipped_and_boxes_are_unchanged():
 
     inf.model.net.inference_step = position_sensitive_step
     standard = inf.predict_inner({"image": vol})
-    inf.export_mirror_views = True
+    inf.save_views = True
     exported = inf.predict_inner({"image": vol})
 
-    views = exported["mirror_segmentations"]
-    assert len(views) == len(exported["mirror_boxes"]) == 4
+    from fran.inference.helpers import TTA_VIEWS_KEY
+
+    views = exported[TTA_VIEWS_KEY].chunk(4, dim=1)  # fran order: none, x, y, xy
+    assert len(views) == len(exported["pred_view_boxes"]) == 4
     assert torch.equal(views[0], vol)
     assert torch.equal(views[1], vol.flip((2,)))
     assert torch.equal(views[2], vol.flip((3,)))

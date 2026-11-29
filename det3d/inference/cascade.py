@@ -56,7 +56,11 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         save=True,
         save_localiser=True,
         debug=False,
+        mirror_axes=None,
+        save_views=False,
     ):
+        """mirror_axes None: the run's saved axes (DetPatchInfererBase.resolve_mirror_axes). save_views keeps every
+        mirror view: seg class scores under TTA_VIEWS_KEY and per-view box sidecars."""
         super().__init__(
             run_w,
             run_p,
@@ -72,6 +76,8 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
             save_localiser=save_localiser,
             debug=debug,
             merge_touching_labels=None,
+            mirror_axes=mirror_axes,
+            save_views=save_views,
         )
 
     def final_path(self, image) -> Path:
@@ -97,6 +103,8 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
             params=self.params,
             debug=self.debug,
             save=False,
+            mirror_axes=self.mirror_axes,
+            save_views=self.save_views,
         )
 
     def decollate_case(self, batch):
@@ -113,6 +121,9 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
                 "bounding_box": bboxes[case_idx],
                 "source_image": batch["source_image"],
                 "crop_spatial_shape": batch["crop_spatial_shape"],
+                **{key: batch[key].detach().cpu() for key in self.P.box_keys()[1:]},
+                **{key.replace("box", k): batch[key.replace("box", k)].detach().cpu()
+                   for key in self.P.box_keys()[1:] for k in ("label", "score")},
             }
             if full_metas is not None:
                 item["full_meta"] = full_metas[case_idx]
@@ -135,13 +146,14 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
     def add_box_transforms(self):
         self.postprocess_transforms_dict.update({
             "SqL": SqueezeListofListsd(keys=["bounding_box"]),
-            "Off": Offd(box_keys=["pred_box"]),
-            "BoxR": BoxRd(box_key="pred_box"),
+            "Off": Offd(box_keys=self.P.box_keys()),
+            "BoxR": BoxRd(box_key=self.P.box_keys()),
             "Sav": SaveDetOutputd(
                 output_dir=self.output_folder,
                 run_w=self.run_w,
                 run_p=self.run_p,
                 write_seg=self.write_seg,
+                view_names=self.P.view_names(),
             ),
         })
 
@@ -152,7 +164,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
             safe_mode=self.safe_mode,
             keep_organ=self.organ_keep is not None,
             save=self.save,
-        )
+        ) + self.views_save_key()
 
 
 class DetSegBBoxCascadeInferer(DetBBoxCascadeInferer):
@@ -167,7 +179,10 @@ class DetSegBBoxCascadeInferer(DetBBoxCascadeInferer):
         return helpers.final_prediction_path(self.output_folder, image)
 
     def decollate_case(self, batch):
-        return {self.run_p: helpers.channel_first(batch["pred"].detach().cpu())}
+        case = {self.run_p: helpers.channel_first(batch["pred"].detach().cpu())}
+        if helpers.TTA_VIEWS_KEY in batch:
+            case[helpers.TTA_VIEWS_KEY] = helpers.channel_first(batch[helpers.TTA_VIEWS_KEY].detach().cpu())
+        return case
 
     def create_postprocess_transforms(self):
         FranCascadeInferer.create_postprocess_transforms(self)

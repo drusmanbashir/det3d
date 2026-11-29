@@ -9,6 +9,7 @@ from det3d.inference.markups import save_inference_markups
 from det3d.utils.bbox_sidecar import save_inference_sidecar
 from fran.transforms.inferencetransforms import TokenFolderLayout
 from fran.transforms.inferencetransforms import MakeWritabled
+from fran.inference.helpers import TTA_VIEWS_KEY
 from fran.transforms.spatialtransforms import _ornt_current_to_original
 from monai.apps.detection.transforms.dictionary import (
     AffineBoxToWorldCoordinated,
@@ -172,11 +173,18 @@ class PackRetinaNetPredsd(MapTransform):
         return d
 
 
-class PackRetinaUNetPredsd(MapTransform):
-    """Map RetinaUNet predict_inner outputs to pred / pred_box / label / score."""
+def view_box_keys(name):
+    """Box, label and score keys of the kept mirror view `name` (fran mirror_view_name)."""
+    return f"pred_box_view_{name}", f"pred_label_view_{name}", f"pred_score_view_{name}"
 
-    def __init__(self, keys=("image",)):
+
+class PackRetinaUNetPredsd(MapTransform):
+    """Map RetinaUNet predict_inner outputs to pred / pred_box / label / score; kept mirror views (view_names, fran
+    order) to TTA_VIEWS_KEY (channel-first, the image's meta) and view_box_keys per view."""
+
+    def __init__(self, keys=("image",), view_names=()):
         super().__init__(keys=keys)
+        self.view_names = list(view_names)
 
     def _pack_seg(self, seg, image):
         seg = seg.detach()
@@ -210,6 +218,12 @@ class PackRetinaUNetPredsd(MapTransform):
         d["pred_label"] = d.pop("merged_labels").detach()
         d["pred_score"] = d.pop("merged_scores").detach()
         d["pred"] = self._pack_seg(d.pop("stitched_seg"), image)
+        if TTA_VIEWS_KEY in d:
+            views = d[TTA_VIEWS_KEY].detach()
+            d[TTA_VIEWS_KEY] = MetaTensor(views[0] if views.dim() == 5 else views, meta=deepcopy(image.meta))
+            for name, (boxes, scores, labels) in zip(self.view_names, d.pop("pred_view_boxes"), strict=True):
+                box_key, label_key, score_key = view_box_keys(name)
+                d[box_key], d[label_key], d[score_key] = boxes.detach(), labels.detach().long(), scores.detach()
         return d
 
 
@@ -218,11 +232,10 @@ class InvPreprocessBoxd(MapTransform):
 
     def __init__(
         self,
-        box_key: str = "pred_box",
+        box_key: str | list[str] = "pred_box",
         image_key: str = "image",
     ):
-        super().__init__(keys=[box_key])
-        self.box_key = box_key
+        super().__init__(keys=box_key)
         self.image_key = image_key
 
     def __call__(self, data):
@@ -231,21 +244,18 @@ class InvPreprocessBoxd(MapTransform):
         if image.dim() == 5:
             image = image[0, 0]
         image = image.detach().cpu()
-        boxes = torch.as_tensor(d[self.box_key], dtype=torch.float32).detach().cpu()
-        if boxes.numel() == 0:
-            d[self.box_key] = boxes.reshape(0, 6)
-            return d
-        if boxes.ndim == 1:
-            boxes = boxes.unsqueeze(0)
         spatial_shape = tuple(int(v) for v in image.shape[-3:])
         affine = image.affine.numpy()
         ops = image.applied_operations
-        out = []
-        for i in range(boxes.shape[0]):
-            out.append(
-                inverse_preprocess_box(boxes[i].numpy(), ops, spatial_shape, affine)
-            )
-        d[self.box_key] = torch.tensor(np.stack(out, 0), dtype=torch.float32)
+        for key in self.key_iterator(d):
+            boxes = torch.as_tensor(d[key], dtype=torch.float32).detach().cpu()
+            if boxes.numel() == 0:
+                d[key] = boxes.reshape(0, 6)
+                continue
+            if boxes.ndim == 1:
+                boxes = boxes.unsqueeze(0)
+            out = [inverse_preprocess_box(box.numpy(), ops, spatial_shape, affine) for box in boxes]
+            d[key] = torch.tensor(np.stack(out, 0), dtype=torch.float32)
         return d
 
 
@@ -275,11 +285,10 @@ class BoxRd(MapTransform):
 
     def __init__(
         self,
-        box_key: str = "pred_box",
+        box_key: str | list[str] = "pred_box",
         full_meta_key: str = "full_meta",
     ):
-        super().__init__(keys=[box_key])
-        self.box_key = box_key
+        super().__init__(keys=box_key)
         self.full_meta_key = full_meta_key
 
     def __call__(self, data):
@@ -287,7 +296,8 @@ class BoxRd(MapTransform):
         meta = deepcopy(d[self.full_meta_key])
         ornt = _ornt_current_to_original(meta)
         spatial_shape = tuple(int(v) for v in meta["spatial_shape"])
-        d[self.box_key] = _box_apply_ornt(d[self.box_key], ornt, spatial_shape)
+        for key in self.key_iterator(d):
+            d[key] = _box_apply_ornt(d[key], ornt, spatial_shape)
         return d
 
 
@@ -314,8 +324,12 @@ class SaveDetOutputd(MapTransform):
         box_key: str = "pred_box",
         label_key: str = "pred_label",
         score_key: str = "pred_score",
+        view_names=(),
     ):
+        """view_names: kept mirror views (fran order); each gets `<case>_view_<name>.json` and `.mrk.json` beside the
+        merged sidecar, from its view_box_keys."""
         super().__init__(keys=[seg_key] if write_seg else [box_key])
+        self.view_names = list(view_names)
         self.output_dir = Path(output_dir)
         self.run_w = run_w
         self.run_p = run_p
@@ -339,47 +353,40 @@ class SaveDetOutputd(MapTransform):
         affine = torch.as_tensor(meta["affine"]).cpu().tolist()
         lbd_bbox = encode_bounding_box(d["bounding_box"])
 
-        boxes_voxel = torch.as_tensor(d[self.box_key], dtype=torch.float32)
-        labels = torch.as_tensor(d[self.label_key])
-        scores = torch.as_tensor(d[self.score_key])
-
         ref_key = self.seg_key if self.write_seg else "_world_ref"
         ref_tensor = d[self.seg_key] if self.write_seg else MetaTensor(
             torch.zeros(1, 1, 1, 1), meta=meta
         )
-        world_batch = {
-            ref_key: ref_tensor,
-            self.box_key: boxes_voxel.clone(),
-        }
-        world_batch = AffineBoxToWorldCoordinated(
-            box_keys=[self.box_key],
-            box_ref_image_keys=ref_key,
-            affine_lps_to_ras=False,
-        )(world_batch)
-        boxes_world = world_batch[self.box_key]
 
-        out_json = Path(out_json)
-        sidecar = save_inference_sidecar(
-            out_json,
-            source_image=str(source_image),
-            case_id=case_id,
-            lbd_bounding_box=lbd_bbox,
-            localiser_run=self.run_w,
-            det_run=self.run_p,
-            spacing=spacing,
-            affine=affine,
-            boxes_voxel=boxes_voxel,
-            boxes_world=boxes_world,
-            labels=labels,
-            scores=scores,
-            boxes_pre_tfm=None,
-        )
+        def write(box_key, label_key, score_key, out_json, out_mrk):
+            boxes_voxel = torch.as_tensor(d[box_key], dtype=torch.float32)
+            world_batch = AffineBoxToWorldCoordinated(
+                box_keys=["boxes"], box_ref_image_keys=ref_key, affine_lps_to_ras=False,
+            )({ref_key: ref_tensor, "boxes": boxes_voxel.clone()})
+            sidecar = save_inference_sidecar(
+                Path(out_json),
+                source_image=str(source_image),
+                case_id=case_id,
+                lbd_bounding_box=lbd_bbox,
+                localiser_run=self.run_w,
+                det_run=self.run_p,
+                spacing=spacing,
+                affine=affine,
+                boxes_voxel=boxes_voxel,
+                boxes_world=world_batch["boxes"],
+                labels=torch.as_tensor(d[label_key]),
+                scores=torch.as_tensor(d[score_key]),
+                boxes_pre_tfm=None,
+            )
+            save_inference_markups(out_mrk, sidecar)
+
+        write(self.box_key, self.label_key, self.score_key, out_json, out_mrk)
         d["sidecar_path"] = str(out_json)
-        save_inference_markups(
-            out_mrk,
-            sidecar,
-        )
         d["markups_path"] = str(out_mrk)
+        for name in self.view_names:
+            stem = Path(out_json).name.removesuffix(".json")
+            folder = Path(out_json).parent
+            write(*view_box_keys(name), folder / f"{stem}_view_{name}.json", folder / f"{stem}_view_{name}.mrk.json")
 
         if self.write_seg:
             seg_batch = MakeWritabled(keys=[self.seg_key])({self.seg_key: d[self.seg_key]})
