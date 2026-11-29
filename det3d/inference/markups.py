@@ -38,16 +38,13 @@ def _label_colors():
 def _voxel_box_physical_envelope(image, box_xyzxyz):
     """#AI Exclusive xyzxyz voxel box -> physical AABB center, size, world xyzxyz."""
     img = sitk.ReadImage(str(image)) if isinstance(image, (str, Path)) else image
-    x0, y0, z0, x1, y1, z1 = [int(v) for v in box_xyzxyz]
-    direction = np.array(img.GetDirection(), dtype=float).reshape(3, 3)
-    spacing = np.array(img.GetSpacing(), dtype=float)
-    axis_step = direction @ np.diag(spacing)
-    c000 = np.array(img.TransformIndexToPhysicalPoint((x0, y0, z0)))
-    c111 = np.array(img.TransformIndexToPhysicalPoint((x1 - 1, y1 - 1, z1 - 1)))
-    half = 0.5 * (axis_step[:, 0] + axis_step[:, 1] + axis_step[:, 2])
-    lo = c000 - half
-    hi = c111 + half
+    # Box bounds are voxel edges (exclusive end); voxel centres sit at integer indices, so edges are at index - 0.5.
+    # Float boxes (merged nnDetection output) keep their sub-voxel extent.
+    x0, y0, z0, x1, y1, z1 = [float(v) for v in box_xyzxyz]
+    lo = np.array(img.TransformContinuousIndexToPhysicalPoint((x0 - 0.5, y0 - 0.5, z0 - 0.5)))
+    hi = np.array(img.TransformContinuousIndexToPhysicalPoint((x1 - 0.5, y1 - 0.5, z1 - 0.5)))
     center = 0.5 * (lo + hi)
+    lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
     size = hi - lo
     world = [float(lo[0]), float(lo[1]), float(lo[2]), float(hi[0]), float(hi[1]), float(hi[2])]
     return center, size, world
