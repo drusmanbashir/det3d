@@ -44,7 +44,7 @@ def make_inferer(num_tta):  #AI
     inf.model = type("M", (), {"net": ToyNet()})()
     inf.num_tta = num_tta
     spatial = tuple(slice(0, s) for s in SHAPE)
-    inf.inferer = lambda inputs, network: network(inputs, [(slice(None), slice(None)) + spatial])
+    inf.inferer = lambda inputs, network, device=None: network(inputs, [(slice(None), slice(None)) + spatial])
     return inf
 
 
@@ -96,3 +96,32 @@ def test_tta_off_unchanged():  #AI
     inf.model.net.parameters = lambda: iter([torch.zeros(1)])
     exp_b, exp_s, exp_l = inf.merge_tile_boxes(acc, SHAPE)
     assert torch.equal(boxes, exp_b) and torch.equal(scores, exp_s) and torch.equal(labels, exp_l)
+
+
+def test_saved_mirror_predictions_are_unflipped_and_boxes_are_unchanged():
+    vol = volume()
+    inf = make_inferer(4)
+    inf.model.eval = lambda: None
+    inf.model.plan = {"patch_size": SHAPE}
+    inf.model.net.parameters = lambda: iter([torch.zeros(1)])
+    inf.image_on_model_device = lambda batch, device: vol[0]
+    original_step = inf.model.net.inference_step
+
+    def position_sensitive_step(data):
+        prediction = original_step(data)
+        prediction["pred_seg"] = vol.clone()
+        return prediction
+
+    inf.model.net.inference_step = position_sensitive_step
+    standard = inf.predict_inner({"image": vol})
+    inf.export_mirror_views = True
+    exported = inf.predict_inner({"image": vol})
+
+    views = exported["mirror_segmentations"]
+    assert len(views) == len(exported["mirror_boxes"]) == 4
+    assert torch.equal(views[0], vol)
+    assert torch.equal(views[1], vol.flip((2,)))
+    assert torch.equal(views[2], vol.flip((3,)))
+    assert torch.equal(views[3], vol.flip((2, 3)))
+    for key in ("stitched_seg", "merged_boxes", "merged_scores", "merged_labels"):
+        assert torch.equal(standard[key], exported[key])

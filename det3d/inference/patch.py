@@ -102,6 +102,7 @@ class DetPatchInfererBase(BaseInferer):
 
 class DetPatchRetinaUNet(DetPatchInfererBase):
     save_states = None
+    export_mirror_views = False
     arch_name = "RetinaUNet"
     model_manager = RetinaUNetManager
     keys_postproc = "Pack,SqL,InvP,InvPreBox"
@@ -241,6 +242,8 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
             for t, pred in enumerate(views):
                 self._ensembler.model_current = f"model0_t{t}"
                 self._ensembler.process_batch(result=pred, batch=batch)
+            if self.export_mirror_views:
+                return torch.cat([seg, *[view["pred_seg"] for view in views]], dim=1)
             return seg
         tile_size = tuple(int(v) for v in win_data.shape[-3:])
         for pred in views:
@@ -332,7 +335,10 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
             if properties is None:
                 properties = self.case_properties({"image": img})
             self._ensembler = self.make_tta_ensembler(spatial, properties)
-        stitched_seg = self.inferer(inputs=img, network=self.swi_predictor)
+        if self.export_mirror_views:
+            stitched_seg = self.inferer(inputs=img, network=self.swi_predictor, device=torch.device("cpu"))
+        else:
+            stitched_seg = self.inferer(inputs=img, network=self.swi_predictor)
         if self.slotted():
             if self.save_states is not None:
                 self.save_ensembler_state(self._ensembler)
@@ -354,6 +360,15 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
             if limit is not None:
                 keep = scores.argsort(descending=True)[:int(limit)]
                 boxes, scores, labels = boxes[keep], scores[keep], labels[keep]
+            if self.export_mirror_views:
+                count = len(self._tta_view_names())
+                seg, *view_segs = seg.chunk(count + 1, dim=1)
+                batch["mirror_segmentations"] = view_segs
+                view_boxes = []
+                for name in self._ensembler.model_results:
+                    b, s, l, _ = self._ensembler.process_model(name)
+                    view_boxes.append((from_nndet(b), s, l))
+                batch["mirror_boxes"] = view_boxes
             batch["stitched_seg"] = seg
             batch["merged_boxes"] = boxes
             batch["merged_scores"] = scores

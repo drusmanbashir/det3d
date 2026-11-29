@@ -97,7 +97,7 @@ Detection training and inference use FRAN's `NormaliseClipd.from_plan`. The work
 - `markups.py` — Slicer ROI Box `.mrk.json` from sidecar
 - `visualize.py` — sidecar overlay viewers
 - `retinaunet_nifti.py` — RetinaUNet tiled seg infer on LIDC2 nifti cases
-- `mirror_tta.py` — `inference_tta` (dataset_params row), `mirror_tta_step` (nnDetection 8-mirror TTA, boxes + seg inverted) for `DetPatchRetinaUNet`
+- `mirror_tta.py` — `inference_tta` (dataset_params row), `mirror_tta_step` (nnDetection TTA, boxes and segmentation inverted) for `DetPatchRetinaUNet`; `export_mirror_views` retains stitched per-view masks and scored boxes alongside the combined predictions.
 - `jaeger.py` — placeholder (phase 5)
 
 ## run/inference
