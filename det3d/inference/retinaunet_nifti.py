@@ -10,7 +10,7 @@ import torch
 from det3d.detection.postprocess import postprocess_values
 from det3d.inference.lbd_pt import load_lbd_pt
 from det3d.architectures.create_detector import inference_overlap
-from det3d.inference.mirror_tta import inference_tta
+from det3d.inference.mirror_tta import resolve_mirror_axes, tta_count
 from det3d.geometry.nndet_boxes import from_nndet
 from det3d.utils.tensor import plain_tensor, to_numpy
 from fran.data.dataregistry import DS
@@ -122,12 +122,13 @@ def identity_properties(spatial_shape, spacing):
 
 @torch.no_grad()
 def nndet_predict_case(
-    net, nndet_plan, configs, image, device, overlap=None, do_seg=True, num_tta=None, *, native_boxes=False
+    net, nndet_plan, configs, image, device, overlap=None, do_seg=True, mirror_axes=None, *, native_boxes=False
 ):
     #AI
-    """overlap / num_tta None: dataset_params inference_overlap / inference_tta."""
+    """overlap / mirror_axes None: the run's saved inference_overlap / mirror axes (inference_mirror_axes or
+    inference_tta); mirror_axes are fran spatial axes, e.g. (0, 1, 2) = all 3D flips, () = none."""
     overlap = inference_overlap(configs) if overlap is None else overlap
-    num_tta = inference_tta(configs) if num_tta is None else num_tta
+    mirror_axes = resolve_mirror_axes(configs["dataset_params"]) if mirror_axes is None else tuple(mirror_axes)
     import nndet.compat  # noqa: F401
     from nndet.ptmodule.retinaunet.v001 import RetinaUNetV001
 
@@ -141,7 +142,7 @@ def nndet_predict_case(
     predictor = RetinaUNetV001.get_predictor(
         plan=plan,
         models=[net],
-        num_tta_transforms=int(num_tta),
+        num_tta_transforms=tta_count(mirror_axes),
         do_seg=do_seg,
         device=str(device),
         overlap=float(overlap),
@@ -172,7 +173,7 @@ def nndet_predict_case(
     return out
 
 
-def infer_case_seg(manager, pt_path, device, normalize, overlap=None, num_tta=None):
+def infer_case_seg(manager, pt_path, device, normalize, overlap=None, mirror_axes=None):
   #AI
     img = normalize({"image": load_lbd_pt(pt_path)})["image"]
     pred = nndet_predict_case(
@@ -183,7 +184,7 @@ def infer_case_seg(manager, pt_path, device, normalize, overlap=None, num_tta=No
         device=device,
         overlap=overlap,
         do_seg=True,
-        num_tta=num_tta,
+        mirror_axes=mirror_axes,
     )
     return img, pred
 
@@ -195,7 +196,7 @@ def run_lidc2_seg_infer(
     project_title="lidca",
     device=None,
     overlap=None,
-    num_tta=None,
+    mirror_axes=None,
     open_slicer=False,
     slicer_bin="/home/ub/programs/Slicer/Slicer-SuperBuild-Debug/Slicer-build/Slicer",
 ):
@@ -227,7 +228,7 @@ def run_lidc2_seg_infer(
             device,
             normalize,
             overlap=overlap,
-            num_tta=num_tta,
+            mirror_axes=mirror_axes,
         )
         seg_label = pred["pred_seg_label"]
         n_fg = int((seg_label > 0).sum().item())

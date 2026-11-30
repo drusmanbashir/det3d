@@ -13,7 +13,7 @@ def main(args):
         project_title=args.project,
         device=args.device,
         overlap=args.overlap,
-        num_tta=args.num_tta,
+        mirror_axes=args.mirror_axes,
         open_slicer=args.open_slicer,
         slicer_bin=args.slicer_bin,
     )
@@ -37,7 +37,8 @@ if __name__ == "__main__":
     parser.add_argument("-n", type=int, default=10, help="Number of LIDC2 nifti cases (sorted).")
     parser.add_argument("--device", default=None)
     parser.add_argument("--overlap", type=float, default=None, help="default: dataset_params inference_overlap")
-    parser.add_argument("--num-tta", type=int, default=None, help="nnDetection mirror TTA count (0=off, 8=full 3D); default: dataset_params inference_tta")
+    parser.add_argument("--mirror-axes", nargs="*", type=int, default=None,
+                        help="Mirror TTA axes, e.g. 0 1 2 (all 3D flips) or 0 1; no values = off; omitted: the run's saved setting")
     parser.add_argument(
         "--open-slicer",
         action="store_true",

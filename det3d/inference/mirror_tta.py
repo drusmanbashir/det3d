@@ -11,6 +11,38 @@ def inference_tta(configs):  #AI
     return num_tta
 
 
+MIRROR_AXES_BY_TTA = {0: (), 4: (0, 1), 8: (0, 1, 2)}  # nnDetection get_tta_transforms view counts -> fran axes
+
+
+def resolve_mirror_axes(dataset_params) -> tuple[int, ...]:
+    """fran mirror axes from a det run's saved settings: `inference_mirror_axes`, or nnDetection's view count
+    `inference_tta` (8 = all 3D flips, 4 = the 2D ones, 0/absent = none). Both saved must agree."""
+    from fran.inference.helpers import mirror_axes_from_params
+
+    tta = dataset_params.get("inference_tta")
+    by_tta = None if tta is None else MIRROR_AXES_BY_TTA.get(int(tta))
+    if tta is not None and by_tta is None:
+        raise ValueError(f"inference_tta={tta}: supported view counts {sorted(MIRROR_AXES_BY_TTA)}")
+    by_axes = None
+    if dataset_params.get("inference_mirror_axes") is not None:
+        by_axes = mirror_axes_from_params(dataset_params)
+        if by_axes not in MIRROR_AXES_BY_TTA.values():
+            raise ValueError(f"inference_mirror_axes={by_axes}: det3d supported axes {list(MIRROR_AXES_BY_TTA.values())}")
+    if by_tta is not None and by_axes is not None and by_tta != by_axes:
+        raise ValueError(f"inference_tta={tta} and inference_mirror_axes={by_axes} disagree")
+    axes = by_axes if by_axes is not None else (by_tta or ())
+    return axes
+
+
+def tta_count(mirror_axes) -> int:
+    """nnDetection view count of fran mirror axes (get_tta_transforms and the ensembler slots follow it)."""
+    counts = {axes: n for n, axes in MIRROR_AXES_BY_TTA.items()}
+    axes = tuple(mirror_axes)
+    if axes not in counts:
+        raise ValueError(f"det3d mirror TTA supports axes {list(counts)}, got {axes}")
+    return counts[axes]
+
+
 def mirror_tta_step(net, data, num_tta):  #AI
     """Run net.inference_step on every view from nnDetection's get_tta_transforms and map each
     prediction back with its inverse (seg flipped back, boxes mirrored back).

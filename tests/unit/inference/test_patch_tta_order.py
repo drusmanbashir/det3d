@@ -4,6 +4,7 @@ MUTATION: pool the views into one weighted NMS (the old merge_tile_boxes path) a
 CONTROL: TTA off still equals merge_tile_boxes on the single view.
 """
 
+from det3d.inference.mirror_tta import MIRROR_AXES_BY_TTA
 import pytest
 import torch
 
@@ -42,7 +43,7 @@ class ToyNet(torch.nn.Module):  #AI
 def make_inferer(num_tta):  #AI
     inf = DetPatchRetinaUNet.__new__(DetPatchRetinaUNet)
     inf.model = type("M", (), {"net": ToyNet()})()
-    inf.mirror_axes = DetPatchRetinaUNet.MIRROR_AXES_BY_TTA[num_tta]
+    inf.mirror_axes = MIRROR_AXES_BY_TTA[num_tta]
     inf.save_views = False
     spatial = tuple(slice(0, s) for s in SHAPE)
     inf.inferer = lambda inputs, network, device=None: network(inputs, [(slice(None), slice(None)) + spatial])

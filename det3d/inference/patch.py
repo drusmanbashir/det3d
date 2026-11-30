@@ -40,25 +40,13 @@ class DetPatchInfererBase(BaseInferer):
 
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
-    MIRROR_AXES_BY_TTA = {0: (), 4: (0, 1), 8: (0, 1, 2)}  # nnDetection get_tta_transforms view counts
     force_slots = False  # one identity ensembler slot without mirroring (NNDetInferer mirror_views=1)
 
     def resolve_mirror_axes(self, dataset_params):
-        """fran's mirror axes from the run's saved settings: `inference_mirror_axes`, or nnDetection's view count
-        `inference_tta` (8 = all 3D flips, 4 = the 2D ones, 0/absent = none). Both saved must agree."""
-        tta = dataset_params.get("inference_tta")
-        by_tta = None if tta is None else self.MIRROR_AXES_BY_TTA.get(int(tta))
-        if tta is not None and by_tta is None:
-            raise ValueError(f"inference_tta={tta}: supported view counts {sorted(self.MIRROR_AXES_BY_TTA)}")
-        by_axes = None
-        if dataset_params.get("inference_mirror_axes") is not None:
-            by_axes = mirror_axes_from_params(dataset_params)
-            if by_axes not in self.MIRROR_AXES_BY_TTA.values():
-                raise ValueError(f"inference_mirror_axes={by_axes}: det3d supported axes {list(self.MIRROR_AXES_BY_TTA.values())}")
-        if by_tta is not None and by_axes is not None and by_tta != by_axes:
-            raise ValueError(f"inference_tta={tta} and inference_mirror_axes={by_axes} disagree")
-        axes = by_axes if by_axes is not None else (by_tta or ())
-        return axes
+        """fran hook: the run's saved mirror axes (`det3d.inference.mirror_tta.resolve_mirror_axes`)."""
+        from det3d.inference.mirror_tta import resolve_mirror_axes
+
+        return resolve_mirror_axes(dataset_params)
 
     def view_names(self):
         """Names of the kept mirror views in fran order; [] when views are not kept."""
@@ -73,11 +61,9 @@ class DetPatchInfererBase(BaseInferer):
     @property
     def num_tta(self):
         """nnDetection view count of self.mirror_axes (the ensembler slots and get_tta_transforms follow it)."""
-        counts = {axes: n for n, axes in self.MIRROR_AXES_BY_TTA.items()}
-        axes = tuple(self.mirror_axes)
-        if axes not in counts:
-            raise ValueError(f"{self.run_name}: det3d mirror TTA supports axes {list(counts)}, got {axes}")
-        return counts[axes]
+        from det3d.inference.mirror_tta import tta_count
+
+        return tta_count(self.mirror_axes)
     model_manager = None
     keys_preproc = "L,E,S,O,Norm,Dtype"
 
@@ -546,7 +532,9 @@ class NNDetInferer(DetPatchRetinaUNet):
         if mirror_views is not None:
             if mirror_axes is not None:
                 raise ValueError("Give mirror_views or mirror_axes, not both")
-            mirror_axes = self.MIRROR_AXES_BY_TTA.get(mirror_views, ())
+            from det3d.inference.mirror_tta import MIRROR_AXES_BY_TTA
+
+            mirror_axes = MIRROR_AXES_BY_TTA.get(mirror_views, ())
             self.force_slots = mirror_views == 1
         super().__init__(run_name, project_title=project_title, devices=devices, safe_mode=safe_mode,
                          save=save, params=params, ckpt=ckpt, debug=debug, bs=bs,
@@ -733,7 +721,7 @@ class NNDetInferer(DetPatchRetinaUNet):
         score = float(sweeper._evaluate_value(state)[self.target_metric])
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True).strip()
         epoch = torch.load(self.source_checkpoint, map_location="cpu", weights_only=False)["epoch"]
-        record = dict(checkpoint_sha256=self.checkpoint_sha256, mode=mode, epoch=epoch,
+        record = dict(checkpoint_sha256=self.checkpoint_sha256, mode=mode, epoch=epoch, mirror_axes=list(self.mirror_axes),
                       det3d_commit=commit, case_ids=sorted(case_ids), case_count=len(case_ids),
                       label_map=label_map, reference_dusting_threshold_mm=dusting_threshold,
                       metric=self.target_metric, score=score,
@@ -754,6 +742,12 @@ class NNDetInferer(DetPatchRetinaUNet):
         for key, expected in (("checkpoint_sha256", self.checkpoint_sha256), ("mode", mode)):
             if record[key] != expected:
                 raise ValueError(f"{path}: {key}={record[key]!r}, expected {expected!r}")
+        # The winners were swept on the views of that run; other views get them untuned. Records before the
+        # view axes were stored carry no key.
+        swept = record.get("mirror_axes")
+        if swept is None or tuple(swept) != tuple(self.mirror_axes):
+            print(f"MERGE_PLAN_VIEWS {path.name}: swept with mirror_axes "
+                  f"{'unrecorded' if swept is None else tuple(swept)}, running {tuple(self.mirror_axes)}", flush=True)
         defaults, grid = BoxEnsemblerSelective.sweep_parameters()
         params = record["parameters"].copy()
         if params.keys() != defaults.keys():
