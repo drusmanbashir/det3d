@@ -301,9 +301,9 @@ class BoxRd(MapTransform):
         return d
 
 
-def det_output_paths(output_dir, source_image):
-    """#AI FRAN TokenFolderLayout: {run}/{proj_title}/{case}.ext"""
-    layout = TokenFolderLayout(data_root_dir=Path(output_dir), extension=".nii.gz")
+def det_output_paths(output_dir, source_image, makedirs=False):
+    """#AI FRAN TokenFolderLayout: {run}/{proj_title}/{case}.ext; makedirs for the saver only (lookups create nothing)."""
+    layout = TokenFolderLayout(data_root_dir=Path(output_dir), extension=".nii.gz", makedirs=makedirs)
     nii = Path(layout.filename(source_image))
     stem = strip_extension(Path(str(source_image)).name)
     out_json = nii.parent / f"{stem}.json"
@@ -345,7 +345,7 @@ class SaveDetOutputd(MapTransform):
         source_image = d["source_image"]
         fname = Path(str(source_image))
         case_id = info_from_filename(fname.name, full_caseid=True)["case_id"]
-        layout, out_json, out_mrk = det_output_paths(self.output_dir, source_image)
+        layout, out_json, out_mrk = det_output_paths(self.output_dir, source_image, makedirs=True)
         meta = d[self.seg_key].meta if self.write_seg else deepcopy(d["full_meta"])
         if not self.write_seg:
             meta["affine"] = torch.as_tensor(meta["original_affine"]).clone()

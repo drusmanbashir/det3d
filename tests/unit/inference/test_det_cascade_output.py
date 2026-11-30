@@ -36,7 +36,9 @@ def localiser_predict(self, data):
         mask = torch.zeros(1, *img.shape[-3:], dtype=torch.uint8)
         mask[0, 10:30, 10:30, 10:30] = 1
         preds.append({"pred": MetaTensor(mask, meta=dict(img.meta))})
-        self.final_path(img.meta["filename_or_obj"]).write_text("localiser")
+        path = self.final_path(img.meta["filename_or_obj"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("localiser")
     return preds
 
 
@@ -56,7 +58,9 @@ def patch_predict(self, data, collate_fn=None):
                                         "merged_scores": torch.ones(1)})
         batch["pred_box"], batch["pred_label"], batch["pred_score"] = BOXES.clone(), torch.zeros(1), torch.ones(1)
         batches.append(batch)
-        self.final_path(dat["image"].meta["filename_or_obj"]).write_text("patch")
+        path = self.final_path(dat["image"].meta["filename_or_obj"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("patch")
     return batches
 
 
