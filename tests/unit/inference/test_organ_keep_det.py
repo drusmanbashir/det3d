@@ -26,7 +26,7 @@ FRAN_ROOT = Path(importlib.util.find_spec("fran").submodule_search_locations[0])
 
 LUNG = {1: {"name": "lung", "type": "organ"}, **{i: {"name": f"nodule{i}", "type": "lesion"} for i in range(2, 7)}}
 BEST_RUNS = {"lung": {"mnemonics": ["lungs", "lidc"], "organ": [{"number": 2}], "runs": ["RUN-D"],
-                      "localiser": {"run": "NVSEG-CT", "labels": [28, 29]}},
+                      "localiser": "NVSEG-CT"},
              "nodes": {"runs": ["RUN-N"]}, "yolo": {},
              "pretrained": {"nvseg": {"ct": "$cold_storage_folder/pretrained/nvseg/ct"}}}
 
