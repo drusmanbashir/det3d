@@ -24,6 +24,10 @@ dependencies = [
   "tqdm",
 ]
 
+[project.entry-points."fran.inferers"]  # fran.inference.plugins: cascade inferer per model arch
+retinanet = "det3d.inference.cascade:DetBBoxCascadeInferer"
+retinaunet = "det3d.inference.cascade:DetSegBBoxCascadeInferer"
+
 [project.optional-dependencies]
 nndetection = [
 "nevergrad",

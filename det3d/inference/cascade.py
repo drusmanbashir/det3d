@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from pathlib import Path
 from det3d.inference.patch import DetPatchRetinaNet, DetPatchRetinaUNet
@@ -38,8 +39,28 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
     """Localiser bbox → det patch → full-volume boxes (RetinaNet)."""
 
     PatchInfererCls = DetPatchRetinaNet
+    build_kwargs = ("run_w", "run_p", "localiser_labels", "output", "save_localiser", "safe_mode", "devices", "save",
+                    "project_title")
     keys_postproc = "SqL,Off,BoxR,Sav"
     keys_postproc_safe = keys_postproc  # boxes only: safe mode changes nothing
+
+    @classmethod
+    def settings_lines(cls, stage, configs, ckpt, digest):
+        """fran resolved_settings hook: mirror TTA, tile box filter (`saved_tile_settings`, older runs from `plan_train`)
+        and the whole-scan merge plan; the merge plan is the extra file."""
+        from det3d.inference.mirror_tta import inference_tta
+        from det3d.inference.patch import saved_tile_settings
+
+        tta = configs["dataset_params"].get("inference_tta")  # absent in older runs
+        source = "postprocess" if "postprocess" in configs else "plan_train"
+        lines = [f"{stage}.tta: {inference_tta(configs)} ({'saved' if tta is not None else 'fallback'})"]
+        lines += [f"{stage}.tile_{key}: {value} (saved: {source})" for key, value in saved_tile_settings(configs).items()]
+        merge = ckpt.parent / "inference_plans" / f"{ckpt.stem}_whole-scan.json"
+        if not merge.is_file() or json.loads(merge.read_text())["checkpoint_sha256"] != digest:
+            lines.append(f"{stage}.merge: {merge.name} missing or stale (the det3d merge-plan stage writes it at setup)")
+            return lines, []
+        lines.append(f"{stage}.merge: {merge.name} {json.loads(merge.read_text())['parameters']} (saved)")
+        return lines, [merge]
     write_seg = False
 
     def __init__(
