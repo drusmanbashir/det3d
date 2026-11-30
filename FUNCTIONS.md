@@ -97,7 +97,7 @@ Detection training and inference use FRAN's `NormaliseClipd.from_plan`. The work
 - `markups.py` — Slicer ROI Box `.mrk.json` from sidecar
 - `visualize.py` — sidecar overlay viewers
 - `retinaunet_nifti.py` — RetinaUNet tiled seg infer on LIDC2 nifti cases
-- `mirror_tta.py` — `inference_tta` (dataset_params row), `mirror_tta_step` (nnDetection TTA, boxes and segmentation inverted) for `DetPatchRetinaUNet`; mirror axes come from fran's `resolve_mirror_axes` (`inference_tta` mapped, disagreement raises); fran's `save_views` keeps every view's unflipped seg (`TTA_VIEWS_KEY`) and pre-merge boxes (`<case>_view_<name>.json`) in fran's view order, merged result unchanged.
+- `mirror_tta.py` — `mirror_tta_step` (nnDetection TTA, boxes and segmentation inverted) for `DetPatchRetinaUNet`; the original view is the default. Pass mirror axes or a mirror view count to opt in. `resolve_mirror_axes` reads recorded checkpoint settings. fran's `save_views` keeps each view's unflipped seg and pre-merge boxes in fran's view order.
 - `jaeger.py` — placeholder (phase 5)
 
 ## run/inference

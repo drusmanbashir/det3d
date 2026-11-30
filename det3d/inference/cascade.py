@@ -51,9 +51,8 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         from det3d.inference.mirror_tta import inference_tta
         from det3d.inference.patch import saved_tile_settings
 
-        tta = configs["dataset_params"].get("inference_tta")  # absent in older runs
         source = "postprocess" if "postprocess" in configs else "plan_train"
-        lines = [f"{stage}.tta: {inference_tta(configs)} ({'saved' if tta is not None else 'fallback'})"]
+        lines = [f"{stage}.tta: 0 (default; checkpoint {inference_tta(configs)})"]
         lines += [f"{stage}.tile_{key}: {value} (saved: {source})" for key, value in saved_tile_settings(configs).items()]
         merge = ckpt.parent / "inference_plans" / f"{ckpt.stem}_whole-scan.json"
         if not merge.is_file() or json.loads(merge.read_text())["checkpoint_sha256"] != digest:
@@ -80,7 +79,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         mirror_axes=None,
         save_views=False,
     ):
-        """mirror_axes None: the run's saved axes (DetPatchInfererBase.resolve_mirror_axes). save_views keeps every
+        """None or empty mirror_axes runs the original view only. save_views keeps every
         mirror view: seg class scores under TTA_VIEWS_KEY and per-view box sidecars."""
         super().__init__(
             run_w,

@@ -136,14 +136,15 @@ write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_
 inf = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc")
 inf.setup()
 net = inf.model.net
-emit(dict(effective(inf), score=kept(net, [cube(0), cube(100)], [0.019, 0.021]),
+explicit = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_views=8)
+emit(dict(effective(inf), explicit_tta=explicit.num_tta, score=kept(net, [cube(0), cube(100)], [0.019, 0.021]),
           nms_below=kept(net, [cube(0), cube(6.8)], [0.9, 0.8]), nms_above=kept(net, [cube(0), cube(6)], [0.9, 0.8]),
           cap=kept(net, [cube(20 * i) for i in range(120)], [0.5] * 120)))
 '''
     out = run_case(tmp_path, code)
     assert out["tile"] == {"score_thresh": 0.02, "nms_thresh": 0.22, "detections_per_img": 100, "topk_candidates": 1000, "remove_small_boxes": 0}
     assert out["merge"] == {"model_score_thresh": 0.0, "model_iou": 1e-05, "model_topk": 1000}
-    assert (out["num_tta"], out["overlap"]) == (8, 0.5)
+    assert (out["num_tta"], out["overlap"], out["explicit_tta"]) == (0, 0.5, 8)
     assert out["score"] == [0.021]
     assert out["nms_below"] == [0.8, 0.9]
     assert out["nms_above"] == [0.9]

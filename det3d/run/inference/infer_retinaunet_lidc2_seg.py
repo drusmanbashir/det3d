@@ -38,7 +38,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", default=None)
     parser.add_argument("--overlap", type=float, default=None, help="default: dataset_params inference_overlap")
     parser.add_argument("--mirror-axes", nargs="*", type=int, default=None,
-                        help="Mirror TTA axes, e.g. 0 1 2 (all 3D flips) or 0 1; no values = off; omitted: the run's saved setting")
+                        help="Mirror TTA axes, e.g. 0 1 2 or 0 1. Omitted or empty runs the original view only.")
     parser.add_argument(
         "--open-slicer",
         action="store_true",

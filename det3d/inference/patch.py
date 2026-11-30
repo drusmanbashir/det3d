@@ -524,8 +524,8 @@ class NNDetInferer(DetPatchRetinaUNet):
         tile_min_box=None, detections_per_img=None, model_topk=None,
         model_iou=None, model_score_thresh=None, save_states=None,
     ):
-        """Settings left None come from the checkpoint: tile filter (`saved_tile_settings`), overlap, tile batch,
-        mirror axes (`resolve_mirror_axes`) and the whole-scan merge plan. mirror_views is the nnDetection view count
+        """The checkpoint supplies the tile filter (`saved_tile_settings`), overlap, tile batch and merge plan.
+        Inference defaults to the original view. mirror_views is the nnDetection view count
         for mirror_axes (0 = none, 1 = one identity slot, 4 = x and y, 8 = x, y and z); give one of the two."""
         if mirror_views not in (None, 0, 1, 4, 8):
             raise ValueError(f"mirror_views={mirror_views}, expected 0, 1, 4 or 8")

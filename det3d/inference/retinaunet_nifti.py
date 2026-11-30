@@ -10,7 +10,7 @@ import torch
 from det3d.detection.postprocess import postprocess_values
 from det3d.inference.lbd_pt import load_lbd_pt
 from det3d.architectures.create_detector import inference_overlap
-from det3d.inference.mirror_tta import resolve_mirror_axes, tta_count
+from det3d.inference.mirror_tta import tta_count
 from det3d.geometry.nndet_boxes import from_nndet
 from det3d.utils.tensor import plain_tensor, to_numpy
 from fran.data.dataregistry import DS
@@ -125,10 +125,9 @@ def nndet_predict_case(
     net, nndet_plan, configs, image, device, overlap=None, do_seg=True, mirror_axes=None, *, native_boxes=False
 ):
     #AI
-    """overlap / mirror_axes None: the run's saved inference_overlap / mirror axes (inference_mirror_axes or
-    inference_tta); mirror_axes are fran spatial axes, e.g. (0, 1, 2) = all 3D flips, () = none."""
+    """Use saved inference_overlap when omitted; mirror_axes=None or () runs only the original view."""
     overlap = inference_overlap(configs) if overlap is None else overlap
-    mirror_axes = resolve_mirror_axes(configs["dataset_params"]) if mirror_axes is None else tuple(mirror_axes)
+    mirror_axes = tuple(mirror_axes) if mirror_axes is not None else ()
     import nndet.compat  # noqa: F401
     from nndet.ptmodule.retinaunet.v001 import RetinaUNetV001
 
