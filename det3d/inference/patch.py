@@ -157,8 +157,8 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         self.inferer.with_coord = True
 
     def prepare_for_cascade(self):
-        """Run each scan under the cascade's memory plan (tile batch and stitch device sized for this crop; each
-        out-of-memory steps down to fewer tiles, then one tile stitched on CPU); run_swi drops its own box state on every exit."""
+        """Run each scan under the cascade's memory plan (tile batch and stitch device sized for this crop; an
+        out-of-memory retries once with one tile stitched on CPU); run_swi drops its own box state on every exit."""
         self.uses_memory_plan = True
         scan = self.run_swi
 
@@ -167,46 +167,20 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
 
         self.run_swi = planned
 
-    def model_tile_terms(self, image, patch, voxels, window, windows):
-        """Retina U-Net bytes of one tile batch under native CUDA autocast (det3d calls inference_step outside
-        Fabric): every mirror view's head outputs, nnDetection's anchor grid and box decode, and the per-scan box
-        pool without TTA. Kept views stitch the mean and every view: (V+1)*C channels."""
+    def model_tile_terms(self, image, patch, voxels, window):
+        """Retina U-Net bytes of one tile under native CUDA autocast (det3d calls inference_step outside Fabric):
+        pyramid features and every mirror view's head outputs. Kept views stitch the mean and every view:
+        (V+1)*C channels."""
         detector = self.model.net
-        proposals = new_anchors = 0
-        dtype = torch.get_autocast_dtype("cuda")
         classes = detector.segmenter.seg_classes
         logit = voxels * classes * 4  # autocast softmax returns float32
-        features, cast_weights, anchors = self.detector_network_memory(detector, patch, dtype)
-        dim = len(patch)
-        coordinates = 2 * dim
-        fp32 = torch.float32.itemsize
-        # nnDetection retains float32 grids, concatenates them, then decodes fp16
-        # offsets. CUDA autocast evaluates exponentials and the resulting corners in fp32.
-        grid = anchors * coordinates * fp32
-        # nnDetection keeps the coordinate grid for each feature level across forwards.
-        if not detector.anchor_generator._cache:
-            new_anchors = grid
-        head_values = coordinates + detector.head.classifier.num_classes
-        # BoxCoderND.decode_single keeps sizes, centres, offsets, decoded centres
-        # and extents, individual corners and stacked boxes until the return.
-        decode = (2 * grid + anchors * (
-            (head_values + 3 * coordinates + dim) * dtype.itemsize
-            + (2 * coordinates + dim) * fp32
-        ) + voxels * classes * dtype.itemsize)
-        anchor_buffers = 2 * grid
+        features = self.detector_network_memory(detector, patch, torch.get_autocast_dtype("cuda"))
         views = max(1, self.num_tta)
-        if self.num_tta == 0:
-            limits = (anchors * detector.num_foreground_classes, detector.topk_candidates,
-                      detector.detections_per_img)
-            max_boxes = min(limit for limit in limits if limit is not None)
-            # Box, score, weight and int64 label held for the native per-scan box merge.
-            proposals = windows * max_boxes * (2 * len(patch) * 4 + 4 + 4 + 8)
         tile = window + max(features + (views - 1) * logit, (2 * views + 1) * logit)
         if self.keeps_views:
             logit *= views + 1
             classes *= views + 1
-        return dict(tile=tile, logit=logit, classes=classes, weights=cast_weights, proposals=proposals,
-                    new_anchors=new_anchors, decode=decode, anchor_buffers=anchor_buffers)
+        return tile, logit, classes
 
     @staticmethod
     def detector_network_memory(net, patch, dtype):
@@ -215,12 +189,7 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         voxels = np.prod((patch + strides - 1) // strides, axis=1)
         encoder = int(voxels @ net.encoder.get_channels()) * dtype.itemsize
         pyramid = voxels * net.decoder.out_channels * dtype.itemsize
-        decoder = encoder + 3 * int(pyramid.sum()) + int(pyramid.max())
-        locations = voxels[list(net.decoder_levels)]
-        anchors = int(locations @ net.anchor_generator.num_anchors_per_location())
-        cast = max((p.numel() * dtype.itemsize for p in net.parameters()
-                    if p.ndim > 1 and p.dtype != dtype), default=0)
-        return decoder, cast, anchors
+        return encoder + 3 * int(pyramid.sum()) + int(pyramid.max())
 
     def inference_params(self):
         """nnDetection's merge defaults with the net's top-k, detection cap and minimum box size."""
