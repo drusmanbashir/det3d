@@ -157,8 +157,8 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         self.inferer.with_coord = True
 
     def prepare_for_cascade(self):
-        """Run each scan under the cascade's memory plan (tile batch and stitch device sized for this crop, one
-        out-of-memory retry); run_swi drops its own box state on every exit."""
+        """Run each scan under the cascade's memory plan (tile batch and stitch device sized for this crop; each
+        out-of-memory steps down to fewer tiles, then one tile stitched on CPU); run_swi drops its own box state on every exit."""
         self.uses_memory_plan = True
         scan = self.run_swi
 
