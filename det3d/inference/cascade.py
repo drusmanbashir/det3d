@@ -221,6 +221,8 @@ if __name__ == "__main__":
     from utilz.helpers import pp
     from utilz.imageviewers import ImageBBoxViewer, ImageMaskViewer
 
+    from det3d.inference.visualize import sidecar_pred_boxes
+
     from fran.configs.best_runs import BEST_RUNS, run_entries
 
     devices = [0]
@@ -235,28 +237,30 @@ if __name__ == "__main__":
 
 
 # %%
+# %%
+#SECTION:-------------------- setup--------------------------------------------------------------------------------------
 # SECTION:-------------------- LIDC cascade — 0 config -------------------------------------------------------------------
-    run_w = "TOTALSEG-NJUGU"
     run_p = "LIDC-PANGS"
-    localiser_labels = [6]
-    project_title = "lidca"
+    localiser = helpers.resolve_localiser("lung", "NVSEG-CT")  # NVSEG lung IDs from label_analysis.anatomy
+    run_w = localiser.run
+    localiser_labels = localiser.labels
+    project_title = "lidc"
 
-    lidc_fldr = Path("/media/UB/datasets/lidc/images")
-    lidc_lm = Path("/media/UB/datasets/lidc/lms")
-    fldr_k = Path("/s/xnat_shadow/misc/images")
-    imgs_k = sorted(fldr_k.glob("*.nii.gz"), key=lambda p: p.stat().st_mtime)
+    lidc_lm = Path("/media/UB/datasets/lidc/lms")  # section 6 only; litq below has no GT
+    litq_fldr = Path("/s/xnat_shadow/litq/images_unsegmented")  # no lms in xnat_shadow for these
+    imgs = sorted(litq_fldr.glob("*CAP*.nii.gz"))[:5]  # CAP scans: chest in field for the lung localiser
+    case_id = imgs[0].name.replace(".nii.gz", "")
+    output = Path("/s/agent_rw/tmp/runs") / f"{run_w}_{run_p}_litq"
+    print(run_w, localiser_labels, [p.name for p in imgs])
 
 
 # %%
 # SECTION:-------------------- LIDC cascade — 1 inferer -----------------------------------------------------------------
 
-    imgs = sorted(lidc_fldr.glob("*.nii.gz"))
-    case_id = "misc_00008"
-    print(imgs)
     En = DetSegBBoxCascadeInferer(
         run_w=run_w,
         run_p=run_p,
-        output=Path("/s/agent_rw/tmp/runs") / run_p,
+        output=output,
         project_title=project_title,
 
         devices=devices,
@@ -268,33 +272,23 @@ if __name__ == "__main__":
         debug=debug_,
     )
     print("patch postproc", En.P.keys_postproc)
-    print("cascade postproc", En.keys_postproc)
+    En.create_and_set_postprocess_transforms()
+    print("cascade postproc", En.postprocess_tfms_keys)  # safe_mode chain, not keys_postproc
 
 # %%
-    # imgs = imgs[:10]
-    imgs= imgs_k
-    imgs = [p for p in imgs_k if case_id in p.name]
-    # preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite)
+    preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite)  # final seg path per case (BaseInferer.run)
 
 # %%
-    # preds_file = Path("/s/agent_rw/tmp/runs") / f"{case_id}_{run_w}_{run_p}_preds.pt"
-    # preds_file.parent.mkdir(parents=True, exist_ok=True)
-    # torch.save(preds, preds_file)
-
-# %%
-    preds_file = Path("/s/agent_rw/tmp/runs") / f"{case_id}_{run_w}_{run_p}_preds.pt"
-    preds = torch.load(preds_file, weights_only=False)
-
+    sidecar = json.loads(Path(det_output_paths(En.output_folder, imgs[0])[1]).read_text())
     img = sitk.GetArrayFromImage(sitk.ReadImage(str(imgs[0]))).transpose(2, 1, 0)
     img_pt = torch.from_numpy(img)
+    pred_pt = torch.from_numpy(sitk.GetArrayFromImage(sitk.ReadImage(str(preds[0]))).transpose(2, 1, 0))
+    boxes_pt = torch.from_numpy(sidecar_pred_boxes(sidecar))
 # %%
-    ImageMaskBboxViewer(img_pt, preds[0]["pred"][0], preds[0]["pred_box"][0])
+    ImageMaskBboxViewer(img_pt, pred_pt, boxes_pt)
 # %%
 # SECTION:-------------------- LIDC cascade — 2 localiser bboxes --------------------------------------------------------
-    imgs_sublist = imgs
-    data = En.load_images(imgs_sublist)
-    En.bboxes = En.extract_fg_bboxes(data, overwrite=overwrite)
-    pp(En.bboxes[0])
+    imgs_sublist = imgs[:1]
     En.create_and_set_postprocess_transforms()
     data = En.load_images(imgs_sublist)
     image_paths = helpers.image_paths_from_data(data)
@@ -302,6 +296,7 @@ if __name__ == "__main__":
         data,
         overwrite=En.localiser_overwrite,
     )
+    pp(En.bboxes[0])
     data = En.load_images(image_paths)
     data = En.apply_bboxes(data, En.bboxes)
 
@@ -309,7 +304,7 @@ if __name__ == "__main__":
     pred_patches = En.patch_prediction(data)
     pred_patches = En.decollate_patches(pred_patches, En.bboxes, full_metas)
     pred_patches[0].keys()
-    pred = pred_patches[0]["LIDCA-QUARK"]
+    pred = pred_patches[0][run_p]  # DetSegBBoxCascadeInferer.decollate_case keys the seg by run_p
     bbo = pred_patches[0]["pred_box"]
     scores = pred_patches[0]["pred_score"]
     _,idx = torch.sort(scores, descending=True)
@@ -318,7 +313,7 @@ if __name__ == "__main__":
     
     img = data[0]["image"].detach().cpu()
     ImageMaskBboxViewer(img, pred[0], bbo2)
-    torch.save(pred_patches[0], "/s/agent_rw/tmp/misc_00008.pt")
+    torch.save(pred_patches[0], output / f"{case_id}_pred_patches.pt")
 
 
     
@@ -426,12 +421,12 @@ if __name__ == "__main__":
     dici = decollated[0]
     print("decollated keys", sorted(dici.keys()))
     dici["pred_box"][0]
-    dici["pred"].shape
+    dici[run_p].shape  # seg keyed by run_p until MR merges it into "pred"
 
 # %%
     En.create_and_set_postprocess_transforms()
     tfms = En.postprocess_transforms_dict
-    keys = En.keys_postproc.split(",")
+    keys = En.postprocess_tfms_keys.split(",")  # the chain En.run applies (safe_mode drops Int)
     for key in keys:
         if key == "Sav":
             continue
@@ -452,6 +447,7 @@ if __name__ == "__main__":
 
 # %%
 # SECTION:-------------------- LIDC cascade — 6 CC vs GT ----------------------------------------------------------------
+# LIDC images only: needs lidc_lm/<case_id>; the litq images_unsegmented set has no GT.
     gt_fn = lidc_lm / f"{case_id}.nii.gz"
     gt_arr = sitk.GetArrayFromImage(sitk.ReadImage(str(gt_fn)))
     gt_t = torch.from_numpy(gt_arr).permute(2, 1, 0).contiguous()
@@ -470,6 +466,7 @@ if __name__ == "__main__":
 # SECTION:-------------------- LIDC cascade — 7 full run (optional save) -----------------------------------------------
     En.save = True
     preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite)
-    out = preds[0]
-    print("saved keys", sorted(out.keys()))
-    print("pred fg", int(out["pred"].sum()), "n_boxes", out["pred_box"].shape[0])
+    for img_fn, seg_fn in zip(imgs, preds):
+        sidecar = json.loads(Path(det_output_paths(En.output_folder, img_fn)[1]).read_text())
+        seg = sitk.GetArrayFromImage(sitk.ReadImage(str(seg_fn)))
+        print(seg_fn.name, "pred fg", int((seg > 0).sum()), "n_boxes", len(sidecar["predictions"]))
