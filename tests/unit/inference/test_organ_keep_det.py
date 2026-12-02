@@ -138,15 +138,15 @@ def test_retinaunet_cascade_keeps_seg(tmp_path):
     K on lung (seg value 1) removes only the third blob, nodules and boxes kept."""
     out = run_case(tmp_path, """
 from det3d.inference.cascade import DetSegBBoxCascadeInferer
-from det3d.inference.post import PackRetinaUNetPredsd
+from det3d.inference.post import PackRetinaUNetPredsd, SegToLabeld
 write_run("RUN-D", dict(plan("pd", "lidc", remapping_source=NODULES_TO_2), fg_labels=[1, 2]), arch="retinaunet")
 lm, expected = scene()
 out = dict()
 for safe in (False, True):
     En = cascade(DetSegBBoxCascadeInferer, safe)
     seg = torch.nn.functional.one_hot(lm.long(), 3).permute(3, 0, 1, 2).float().unsqueeze(0)  # stub network seg logits
-    batch = PackRetinaUNetPredsd()({"image": image(CROP), "stitched_seg": seg, "merged_boxes": BOXES.clone(),
-                                    "merged_labels": torch.zeros(1), "merged_scores": torch.ones(1)})
+    batch = SegToLabeld()(PackRetinaUNetPredsd()({"image": image(CROP), "stitched_seg": seg, "merged_boxes": BOXES.clone(),
+                                    "merged_labels": torch.zeros(1), "merged_scores": torch.ones(1)}))
     res = run_chain(En, batch)
     pred = res["pred"].squeeze(0)
     out[str(safe)] = dict(keys=En.postprocess_tfms_keys, nonzero=int((pred > 0).sum()),

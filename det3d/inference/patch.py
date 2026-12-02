@@ -28,6 +28,7 @@ from fran.inference.helpers import (
 )
 from fran.transforms.inferencetransforms import SqueezeListofListsd
 from fran.transforms.intensitytransforms import NormaliseClipd
+from monai.inferers import SlidingWindowInferer
 from monai.transforms import EnsureChannelFirstd, EnsureTyped, Orientationd, Spacingd, SpatialPadd
 from monai.transforms.post.dictionary import Invertd
 from tqdm import tqdm
@@ -38,9 +39,15 @@ from utilz.stringz import ast_literal_eval
 class DetPatchInfererBase(BaseInferer):
     """Det patch inference on localiser crops (or stored LBD crops when stored_input)."""
 
+    sliding_window_class = SlidingWindowInferer  # detector box callbacks consume MONAI tile coordinates
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
     force_slots = False  # one identity ensembler slot without mirroring (NNDetInferer mirror_views=1)
+
+    def window_count(self, padded):
+        patch = np.asarray(self.inferer.roi_size)
+        step = np.maximum(1, (patch * (1 - np.asarray(self.inferer.overlap))).astype(int))
+        return int(np.prod(1 + (padded - patch + step - 1) // step))
 
     def resolve_mirror_axes(self, dataset_params):
         """fran hook: the run's saved mirror axes (`det3d.inference.mirror_tta.resolve_mirror_axes`)."""
@@ -135,10 +142,10 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
     arch_name = "RetinaUNet"
     view_score_kind = "probabilities"  # nnDetection pred_seg is the segmenter's softmax
     model_manager = RetinaUNetManager
-    keys_postproc = "Pack,SqL,InvP,InvPreBox"
+    keys_postproc = "Pack,SqL,InvP,Lab,InvPreBox"
 
     def create_postprocess_transforms(self, preprocess_transform):
-        from det3d.inference.post import InvPreprocessBoxd, PackRetinaUNetPredsd
+        from det3d.inference.post import InvPreprocessBoxd, PackRetinaUNetPredsd, SegToLabeld
 
         self.postprocess_transforms_dict = {
             "Pack": PackRetinaUNetPredsd(view_names=self.view_names()),
@@ -147,7 +154,9 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
                 keys=self.pred_keys,
                 transform=preprocess_transform,
                 orig_keys="image",
+                nearest_interp=False,  # seg scores resample with the forward mode, labels after (nnU-Net order)
             ),
+            "Lab": SegToLabeld(),
             "InvPreBox": InvPreprocessBoxd(box_key=self.box_keys()),
         }
         self.bind_transforms(self.postprocess_transforms_dict)
@@ -432,9 +441,10 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
     def predict_inner(self, batch):
         img = self.image_on_model_device(batch, next(self.model.net.parameters()).device)
         self.model.eval()
-        if self.needs_swi(img) or self.num_tta > 0 or self.save_states is not None:  # TTA views meet in the tile box merge
+        slotted = self.slotted()
+        if self.needs_swi(img) or slotted:
             vol = img.unsqueeze(0)
-            seg, boxes, scores, labels = self.run_swi_fitting(vol, self.case_properties(batch) if self.slotted() else None)
+            seg, boxes, scores, labels = self.run_swi_fitting(vol, self.case_properties(batch) if slotted else None)
             limit = self.detection_limit()
             if limit is not None:
                 keep = scores.argsort(descending=True)[:int(limit)]
@@ -778,21 +788,17 @@ class DetPatchLBD(DetPatchRetinaUNet):
 
     keys_preproc = "L,E,Norm,Dtype"
     stored_input = True
-    keys_postproc = "Pack,SqL,A,Int,W,Sav"
+    keys_postproc = "Pack,SqL,Lab,W,Sav"
 
     def create_postprocess_transforms(self, preprocess_transform):
-        import numpy as np
         from fran.transforms.inferencetransforms import MakeWritabled
-        from monai.transforms.post.dictionary import AsDiscreted
-        from monai.transforms.utility.dictionary import CastToTyped
 
-        from det3d.inference.post import PackRetinaUNetPredsd, SaveDetOutputd
+        from det3d.inference.post import PackRetinaUNetPredsd, SaveDetOutputd, SegToLabeld
 
         self.postprocess_transforms_dict = {
             "Pack": PackRetinaUNetPredsd(),
             "SqL": SqueezeListofListsd(keys=["bounding_box"]),
-            "A": AsDiscreted(keys=["pred"], argmax=True),
-            "Int": CastToTyped(keys=["pred"], dtype=np.uint8),
+            "Lab": SegToLabeld(),
             "W": MakeWritabled(keys=["pred"]),
             "Sav": SaveDetOutputd(
                 output_dir=self.output_folder,

@@ -18,7 +18,7 @@ from test_organ_keep_det import run_case
 
 SCENE = """
 import SimpleITK as sitk
-from det3d.inference.post import PackRetinaUNetPredsd
+from det3d.inference.post import PackRetinaUNetPredsd, SegToLabeld
 
 ROOT = Path(COMMON_PATHS["cold_storage_folder"]).parent
 OUT = ROOT / "out"
@@ -53,9 +53,9 @@ def patch_predict(self, data, collate_fn=None):
         seg = torch.zeros(1, 3, *crop)
         seg[:, 0] = 1
         seg[:, 0, 2:8, 2:8, 2:8], seg[:, 2, 2:8, 2:8, 2:8] = 0, 1
-        batch = PackRetinaUNetPredsd()({"image": image(crop), "stitched_seg": seg,
+        batch = SegToLabeld()(PackRetinaUNetPredsd()({"image": image(crop), "stitched_seg": seg,
                                         "merged_boxes": BOXES.clone(), "merged_labels": torch.zeros(1),
-                                        "merged_scores": torch.ones(1)})
+                                        "merged_scores": torch.ones(1)}))
         batch["pred_box"], batch["pred_label"], batch["pred_score"] = BOXES.clone(), torch.zeros(1), torch.ones(1)
         batches.append(batch)
         path = self.final_path(dat["image"].meta["filename_or_obj"])

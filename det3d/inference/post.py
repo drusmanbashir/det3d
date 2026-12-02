@@ -187,16 +187,12 @@ class PackRetinaUNetPredsd(MapTransform):
         self.view_names = list(view_names)
 
     def _pack_seg(self, seg, image):
+        """Channel-first seg scores on the image's meta; SegToLabeld makes labels after any inverse resampling."""
         seg = seg.detach()
         if seg.dim() == 5:
             seg = seg[0]
-        if seg.shape[0] == 1:
-            out = (seg[0] > 0).to(torch.uint8)
-        else:
-            out = seg.argmax(dim=0).to(torch.uint8)
-        out = out.unsqueeze(0)
         meta = deepcopy(image.meta)
-        return MetaTensor(out.contiguous(), meta=meta)
+        return MetaTensor(seg.contiguous(), meta=meta)
 
     def __call__(self, data):
         from det3d.geometry.nndet_boxes import (
@@ -224,6 +220,24 @@ class PackRetinaUNetPredsd(MapTransform):
             for name, (boxes, scores, labels) in zip(self.view_names, d.pop("pred_view_boxes"), strict=True):
                 box_key, label_key, score_key = view_box_keys(name)
                 d[box_key], d[label_key], d[score_key] = boxes.detach(), labels.detach().long(), scores.detach()
+        return d
+
+
+class SegToLabeld(MapTransform):
+    """Seg scores to a uint8 label channel (nnU-Net order: after score resampling). One channel: > 0; else argmax."""
+
+    def __init__(self, keys=("pred",)):
+        super().__init__(keys=keys)
+
+    def __call__(self, data):
+        d = dict(data)
+        for key in self.key_iterator(d):
+            seg = d[key]
+            if seg.shape[0] == 1:
+                out = seg[0] > 0
+            else:
+                out = seg.argmax(dim=0)
+            d[key] = MetaTensor(out.to(torch.uint8).unsqueeze(0), meta=deepcopy(seg.meta))
         return d
 
 
