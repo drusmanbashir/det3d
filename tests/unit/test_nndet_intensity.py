@@ -258,7 +258,7 @@ def test_detection_base_builds_transforms_without_legacy_intensity_keys():  #AI
         "mean": 1.0, "sd": 0.5, "percentile_00_5": 0.0, "percentile_99_5": 2.0,
     }}
     manager.dataset_params = {"intensity_norm": "zscore_fg", "prezoom_scale": 1.0, "fgbg_ratio": 1.0}
-    manager.configs = {"affine3d": {"p": 0.0, "rotate_range": 0.0, "scale_range": 0.0}}
+    manager.configs = {"affine3d": {"p_rotate": 0.0, "p_scale": 0.0, "rotate_range": 0.0, "scale_range": 0.0}}
     from det3d.transforms.box_tracker import CornerTracker
 
     manager.configs["model_params"] = {"arch": "retinanet"}
@@ -269,6 +269,9 @@ def test_detection_base_builds_transforms_without_legacy_intensity_keys():  #AI
     manager.noise = dict(prob=0.0, value=[0.0, 0.1])
     manager.shift = dict(prob=0.0, value=0.1)
     manager.contrast = dict(prob=0.0, value=[0.8, 1.2])
+    manager.blur = dict(prob=0.0, value=[0.5, 1.0])
+    manager.lowres = dict(prob=0.0, value=[0.5, 1.0])
+    manager.gamma = manager.gamma_inv = dict(prob=0.0, value=[0.7, 1.5])
     manager.create_transforms()
     image = torch.tensor([-3.0, 1.0, 10.0])
     output = manager.transforms_dict["N"]({"image": image})["image"]

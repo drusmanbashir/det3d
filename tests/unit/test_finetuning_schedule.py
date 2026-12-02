@@ -63,8 +63,8 @@ def test_budget(tmp_path, capsys, pipeline, cell, fraction, batches, accumulate,
     log = capsys.readouterr().out
     if pipeline == "seg":
         per_epoch = (batches + accumulate - 1) // accumulate
-        assert sched.warmup_epochs * per_epoch == warm
-        assert f"{sched.warmup_epochs} epochs ({warm:,} iterations)" in log
+        assert warm % per_epoch == 0
+        assert f"{warm // per_epoch} epochs ({warm:,} iterations)" in log
     else:
         assert sched.warm_iterations == warm
         assert f"warm_iterations={warm}," in log

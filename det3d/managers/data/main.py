@@ -28,8 +28,6 @@ from fran.configs.helpers import is_excel_None
 from fran.managers.data.main import (
     DATA_MANAGER_BATCH_SIZE,
     DataManager,
-    ForcedFgBatchSampler,
-    ForcedFgDataset,
     ForegroundCropDataset,
     DataManagerLBD,
     DataManagerPatch,
@@ -41,7 +39,6 @@ from fran.managers.data.main import (
 from fran.run.preproc.archive_preprocessed import ensure_rapid_data_folder
 from fran.transforms.imageio import TorchReader
 from monai.data import DataLoader, Dataset
-from torch.utils.data import RandomSampler
 from fran.transforms.intensitytransforms import NormaliseClipd
 from monai.transforms import (
     Compose,
@@ -270,19 +267,10 @@ class DataManagerDet(DataManager):
         return num_workers, False
 
     def train_batching(self):  #AI
-        """Batch the resolved case draws and force the configured share of foreground slots."""
+        """Batch the resolved case draws; each patch is foreground with probability fgbg_ratio / (fgbg_ratio + 1)."""
         sampler = self.epoch_sampler("train")
         ds = self.ds
         batching = dict(batch_size=self.effective_batch_size, shuffle=sampler is None, sampler=sampler)
-        if self.oversample_fg() is not None and "Rtr" in self.keys:
-            ds = ForcedFgDataset(self.ds)
-            batch_sampler = ForcedFgBatchSampler(
-                sampler or RandomSampler(self.ds),
-                self.effective_batch_size,
-                self.plan["samples_per_file"],
-                self.oversample_fg(),
-            )
-            batching = dict(batch_sampler=batch_sampler)
         if "Rtr" in self.keys and self.dataset_params.get("instance_sampling", False):
             excluded = set(self.plan["fg_indices_exclude"]).union(self.plan["ignore_labels"])
             ds = InstanceCropDataset(self.ds, self.Rtr, self.box_key, self.label_key, excluded)
@@ -565,7 +553,6 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
             num_samples=int(plan["samples_per_file"]),
             pos=self.dataset_params["fgbg_ratio"],
             neg=1,
-            oversample_fg=self.oversample_fg(),
             src_dims_key="src_dims",
         )
         self.L2 = LoadHDF5DetCropd(keys=spatial_aug_keys, box_key=bk, tracker=self.box_tracker)
