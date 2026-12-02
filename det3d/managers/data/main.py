@@ -378,7 +378,7 @@ class DataManagerDet(DataManager):
     def _load_bbox_sidecar(self, bbox_fn):
         bbox_fn = Path(bbox_fn)
         if bbox_fn.suffix == ".csv":
-            columns = ["label_org", "bbox_xyzxyz", "cent"]
+            columns = ["label_org", "bbox_xyzxyz", "cent", "volume"]
             if not (self.is_train_all_split() and self.dataset_params.get("instance_sampling", False)):
                 columns.append(self._bbox_sidecar_ext_col())
             if self.box_tracker_name == "hull":
