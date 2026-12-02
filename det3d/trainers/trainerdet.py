@@ -50,6 +50,7 @@ class TrainerDet(Trainer):
     def __init__(self, project_title, configs, run_name=None, ckpt_path=None):
         """`run_name` is used verbatim; `ckpt_path` resumes from that file when no run is named."""
         super().__init__(project_title=project_title, configs=configs)
+        self.qc_configs(configs, self.project)
         self.run_name = run_name
         if ckpt_path is not None:
             self.ckpt = Path(ckpt_path)
