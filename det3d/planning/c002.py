@@ -220,7 +220,7 @@ def fit_plan(project, maker, plan, index, refit, *, batch_size=None):  #AI
     lbd plans only. One fit is kept per GPU memory class (`FitStore`): a changed row or changed LBD crops and boxes stop
     the run until `refit`. A fit refuses a busy GPU.
     """
-    gpu = planning_budget("det", index=index)
+    gpu = planning_budget(index)
     row, fit_slot, batch_override = maker.gpu_fit_request(plan["plan_name"], gpu["gpu_key"], batch_size=batch_size)
     linked = LinkedConfigKeys(row)
     if plan["mode"] != "lbd":
