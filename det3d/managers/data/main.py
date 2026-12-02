@@ -19,7 +19,6 @@ from det3d.managers.data.valid_patch_stream import PatchStreamDatasetDet, patch_
 from fran.preprocessing.hdf5_shards import find_hdf5_shard_folder
 from det3d.transforms.box_tracker import BOX_TRACKERS
 from fran.transforms.detection import patch_size_manifest_key
-from monai.transforms import RandScaleIntensityFixedMeand
 from fran.transforms.spatialtransforms import affine_draw_kwargs
 from det3d.transforms.gpu_det import RandAffineBoxSyncd, RandMirrorBoxSyncd, ResizeWithPadOrCropBoxSyncd
 from det3d.utils.bbox_sidecar import bbox_sidecar_path, load_detection_sidecar, valid_detection_box
@@ -115,7 +114,6 @@ class DataManagerDet(DataManager):
     lm_key = "lm"
     keys_tr_batch = None
     keys_val_batch = None
-    AUGMENT_VALUES = ("monai",)  # future: nnDetection's base_more preset
 
     def __init__(
         self,
@@ -184,25 +182,6 @@ class DataManagerDet(DataManager):
             raise ValueError(f"Unknown box_tracker {name!r}. Choose from {tuple(BOX_TRACKERS)}")
         self.box_tracker_name = name
         self.box_tracker = BOX_TRACKERS[name](self.box_key, self.label_key, self.image_key)
-
-    def _contrast_transform(self):
-        if "p_rotate" not in self.configs["affine3d"]:
-            return super()._contrast_transform()
-        return RandScaleIntensityFixedMeand(
-            self.image_key, factors=[v - 1 for v in self.contrast["value"]],
-            preserve_range=True, prob=self.contrast["prob"],
-        )
-
-    def augment(self):
-        """det3d's own `augment` row (det workbook data_params, merged over FRAN's dataset_params).
-        `monai` = det3d's MONAI flip, affine and intensity transforms (`keys_tr`); FRAN's nnU-Net path stays off."""
-        augment = self.dataset_params["augment"]
-        if augment not in self.AUGMENT_VALUES:
-            raise ValueError(
-                f"det3d dataset_params.augment = {augment!r} is not allowed; allowed: {self.AUGMENT_VALUES}. "
-                "Fix: set augment to monai in configurations/experiment_configs_det.xlsx, sheet data_params"
-            )
-        return augment
 
     def _training_spatial_keys(self):
         keys = [self.image_key]

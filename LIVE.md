@@ -24,7 +24,7 @@
 | Checked workbook keys | What they select today |
 | --- | --- |
 | FRAN `model_params.arch`, `plans.encoder` | Model architecture. FRAN's workbook defaults to `ResUNet`. |
-| FRAN `dataset_params.augment`, `loss_params.loss_fn`, `plans.loss_fn` | Training augmentation and loss. The first two default to `nnunet`. Some plans use `bicc` loss. |
+| FRAN `loss_params.loss_fn`, `plans.loss_fn` | Training loss. Defaults to `nnunet`. Some plans use `bicc` loss. |
 | det3d `model_params.arch`, `data_params.inference_tta`, `postprocess` | Architecture, mirror count, and box filtering. The workbook defaults to `retinaunet` and TTA 0. |
 
 None selects the inference path. The cascade and lung runner already use the same Retina U-Net network with different box merging. Use architecture to validate support for the selected path. [FRAN workbook](../fran/configurations/experiment_configs.xlsx) · [Detection workbook](../fran/configurations/experiment_configs_det.xlsx) · [Checkpoint loader](../fran/fran/inference/helpers.py#L185)
