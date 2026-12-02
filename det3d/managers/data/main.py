@@ -551,7 +551,7 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
             keys=[ik],
             roi_size=patch_size_prezoom,
             num_samples=int(plan["samples_per_file"]),
-            pos=self.dataset_params["fgbg_ratio"],
+            pos=self.fgbg_ratio(),
             neg=1,
             src_dims_key="src_dims",
         )
