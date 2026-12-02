@@ -103,7 +103,7 @@ labels = IC.resolve_localiser_labels(args)
 out = dict(labels=labels, reference=reference)
 for cls in (DetSegBBoxCascadeInferer, DetBBoxCascadeInferer):
     En = cls("NVSEG-CT", "RUN-D", labels, PREDS.parent / "out", devices=[0], project_title="tproj")
-    bbox = En.extract_fg_bboxes([{"image": None}])[0]
+    bbox = En.extract_fg_bboxes([{"image": MetaTensor(torch.zeros(1), meta={"filename_or_obj": str(PREDS.parent / "lidc_001.nii.gz")})}])[0]
     out[cls.__name__] = dict(stage=type(En.W).__name__, names=En.W.labels, bbox=[[s.start, s.stop] for s in bbox])
 out["prompts"] = prompts
 """)

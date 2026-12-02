@@ -28,7 +28,7 @@ LUNG = {1: {"name": "lung", "type": "organ"}, **{i: {"name": f"nodule{i}", "type
 BEST_RUNS = {"lung": {"mnemonics": ["lungs", "lidc"], "organ": {"num_organs": 2}, "runs": ["RUN-D"],
                       "localiser": "NVSEG-CT"},
              "nodes": {"runs": ["RUN-N"]}, "yolo": {},
-             "pretrained": {"nvseg": {"ct": "$cold_storage_folder/pretrained/nvseg/ct"}}}
+             "pretrained": {"nvseg": {"v1": "$cold_storage_folder/pretrained/nvseg/ct", "ct": "$cold_storage_folder/pretrained/nvseg/ct"}}}
 
 PRELUDE = '''
 import json
