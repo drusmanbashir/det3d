@@ -84,7 +84,8 @@ def configs(plan_extra=None, dataset_params=None, postprocess=None):
     plan = {"plan_name": "p", "datasources": "lidc", "remapping_source": None, "remapping_lbd_rbd": None,
             "remapping_train": None, "merge_imported_labels": None}  # the keys the load-time organ_label check reads
     out = {"plan_train": {**plan, "mode": "lbd", "spacing": [0.7, 0.7, 1.8], "patch_size": [16, 16, 8], "fg_labels": [1], **(plan_extra or {})},
-           "dataset_params": dataset_params or {}, "model_params": {"arch": "retinaunet", "compiled": 0}}
+           "dataset_params": {"inference_overlap": 0.5, "inference_mirror_axes": None, **(dataset_params or {})},
+           "model_params": {"arch": "retinaunet", "compiled": 0}}
     if postprocess is not None:
         out["postprocess"] = postprocess
     return out

@@ -3,7 +3,6 @@ import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
 from fran.architectures.nnunet import encoder_widths
-from fran.configs.helpers import plan_encoder
 from det3d.detection.arch.nndet.blocks.basic import StackedConvBlock2
 from det3d.detection.arch.nndet.conv import ConvInstanceRelu, Generator
 from det3d.detection.arch.nndet.decoder.base import UFPNModular
@@ -64,7 +63,7 @@ def build_retinaunet_feature_extractor(configs: dict) -> RetinaUNetFeatureExtrac
     start_channels, max_channels = encoder_widths(model_params, plan)
     decoder_levels = tuple(model["decoder_levels"])
     conv = Generator(ConvInstanceRelu, int(model_params["spatial_dims"]))
-    if plan_encoder(plan) == "resenc":
+    if plan["encoder"] == "resenc":
         from det3d.detection.nnfoundation_encoder import ResEncEncoder
 
         encoder = ResEncEncoder(int(model_params["in_channels"]), model["conv_kernels"], model["strides"])

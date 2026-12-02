@@ -7,7 +7,6 @@ import numpy as np
 import torch
 import yaml
 from fran.architectures.nnunet import encoder_widths
-from fran.configs.helpers import plan_encoder
 from fran.configs.mnemonics import project_mnemonic
 from fran.managers.project import Project
 from fran.managers.unet import LossLoggingModule
@@ -41,7 +40,7 @@ class RetinaUNetManager(LossLoggingModule):
         if legacy is not None and "finetuning" not in configs:
             configs["finetuning"] = {"checkpoint": legacy["checkpoint"]}
         if finetuning is not None:
-            if plan_encoder(configs["plan_train"]) != "resenc":
+            if configs["plan_train"]["encoder"] != "resenc":
                 raise ValueError("pretrained='nnfoundation' requires a resume checkpoint with a ResEnc-L encoder")
             if "finetuning" not in configs:
                 raise ValueError("Cannot resume a from-scratch optimizer with pretrained='nnfoundation'.")
@@ -79,7 +78,7 @@ class RetinaUNetManager(LossLoggingModule):
 
     @staticmethod
     def network_class(plan):
-        if plan_encoder(plan) == "resenc":
+        if plan["encoder"] == "resenc":
             from det3d.detection.nnfoundation_encoder import RetinaUNetV001NNF
 
             return RetinaUNetV001NNF

@@ -63,7 +63,8 @@ def plan(name, datasources, mode="lbd", **cells):
 def write_run(run, plan_train, arch="unet"):
     path = Path(COMMON_PATHS["checkpoints_parent_folder"]) / "tproj" / "sub" / run / "checkpoints" / "last.ckpt"
     path.parent.mkdir(parents=True, exist_ok=True)
-    configs = {"plan_train": plan_train, "dataset_params": {}, "mnemonic": "lungs",
+    configs = {"plan_train": plan_train, "dataset_params": {"inference_overlap": 0.5, "inference_mirror_axes": None},
+               "mnemonic": "lungs",
                "model_params": {"arch": arch, "out_channels": 3, "compiled": 0}}
     hp = {"project_title": "tproj", "configs": configs, "lr": None}
     torch.save({"epoch": 1, "state_dict": {}, "hyper_parameters": hp, "datamodule_hyper_parameters": hp}, path)
