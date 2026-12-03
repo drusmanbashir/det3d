@@ -119,14 +119,18 @@ def apply_ornt_points_np(pts, ornt, shape):
 
 
 def inverse_preprocess_points_from_ops(points, applied_operations, spatial_shape, affine):
-    """#AI LIFO inverse of Spacingd+Orientationd corner points (matches InvP trace)."""
+    """Reverse padding, orientation and spacing on box corners using the image's transform trace."""
     pts = np.asarray(points, dtype=np.float64)
     if pts.ndim == 1:
         pts = pts.reshape(1, 3)
     running_shape = tuple(int(v) for v in spatial_shape)
     running_affine = np.asarray(affine, dtype=np.float64)
     for op in reversed(applied_operations):
-        if op["class"] == "Orientation":
+        if op["class"] == "SpatialPad":
+            running_shape = tuple(int(v) for v in op["orig_size"])
+            pad_before = np.asarray(op["extra_info"]["padded"])[1:, 0]
+            pts = np.clip(pts - pad_before, 0, running_shape)
+        elif op["class"] == "Orientation":
             orig_affine = op["extra_info"]["original_affine"]
             orig_affine = np.asarray(orig_affine, dtype=np.float64)
             src_o = nib.io_orientation(to_affine_nd(3, orig_affine))
@@ -242,7 +246,7 @@ class SegToLabeld(MapTransform):
 
 
 class InvPreprocessBoxd(MapTransform):
-    """Inverse Spacingd+Orientationd on xyzxyz pred_box via 8 corners + image.applied_operations."""
+    """Restore XYZXYZ boxes to the native crop and discard boxes wholly in padding."""
 
     def __init__(
         self,
@@ -261,6 +265,7 @@ class InvPreprocessBoxd(MapTransform):
         spatial_shape = tuple(int(v) for v in image.shape[-3:])
         affine = image.affine.numpy()
         ops = image.applied_operations
+        padded = any(op["class"] == "SpatialPad" for op in ops)
         for key in self.key_iterator(d):
             boxes = torch.as_tensor(d[key], dtype=torch.float32).detach().cpu()
             if boxes.numel() == 0:
@@ -269,7 +274,16 @@ class InvPreprocessBoxd(MapTransform):
             if boxes.ndim == 1:
                 boxes = boxes.unsqueeze(0)
             out = [inverse_preprocess_box(box.numpy(), ops, spatial_shape, affine) for box in boxes]
-            d[key] = torch.tensor(np.stack(out, 0), dtype=torch.float32)
+            restored = torch.tensor(np.stack(out, 0), dtype=torch.float32)
+            if padded:
+                keep = (restored[:, 3:] > restored[:, :3]).all(dim=1)
+                restored = restored[keep]
+                for field in ("label", "score"):
+                    companion = key.replace("box", field, 1)
+                    if companion != key and companion in d:
+                        values = d[companion]
+                        d[companion] = values[keep.to(values.device)]
+            d[key] = restored
         return d
 
 

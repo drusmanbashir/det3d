@@ -5,7 +5,7 @@ import nibabel as nib
 import numpy as np
 import torch
 from det3d.detection.visualize_image import normalize_image_to_uint8
-from det3d.utils.bbox_sidecar import load_inference_sidecar
+from det3d.utils.bbox_sidecar import SidecarBoxFilter, load_inference_sidecar
 from fran.inference.helpers import infer_project, load_params
 from fran.trainers import pinned_checkpoint
 from utilz.stringz import info_from_filename, strip_extension
@@ -53,10 +53,8 @@ def sidecar_at_index(run_p, index, project=None):
 
 
 def sidecar_pred_boxes(sidecar, score_min=0.0, top_k=None):
-    preds = sidecar["predictions"]
-    kept = [p for p in preds if p["score"] >= score_min]
-    if top_k is not None:
-        kept = sorted(kept, key=lambda p: p["score"], reverse=True)[:top_k]
+    filtered = SidecarBoxFilter(score_min=score_min, top_k=top_k)(sidecar)
+    kept = filtered["predictions"]
     if len(kept) == 0:
         return np.zeros((0, 6), dtype=np.float64)
     return np.asarray([p["bbox_voxel_full"] for p in kept], dtype=np.float64)

@@ -169,3 +169,51 @@ def save_inference_sidecar(
 def load_inference_sidecar(sidecar_fn):
     path = Path(sidecar_fn)
     return json.loads(path.read_text())
+
+
+class SidecarBoxFilter:
+    """Filter saved detections by confidence, optional per-class 3D NMS and top-k."""
+
+    def __init__(self, score_min: float = 0.0, top_k: int | None = None, nms_iou: float | None = None):
+        self.score_min = score_min
+        self.top_k = top_k
+        self.nms_iou = nms_iou
+
+    def __call__(self, sidecar):
+        predictions = [pred for pred in sidecar["predictions"] if pred["score"] >= self.score_min]
+        if self.nms_iou is not None and predictions:
+            from monai.data.box_utils import batched_nms
+
+            boxes = torch.as_tensor([pred["bbox_voxel_full"] for pred in predictions], dtype=torch.float32)
+            scores = torch.as_tensor([pred["score"] for pred in predictions], dtype=torch.float32)
+            labels = torch.as_tensor([pred["label"] for pred in predictions], dtype=torch.long)
+            keep = batched_nms(boxes, scores, labels, self.nms_iou)
+            predictions = [predictions[index] for index in keep.tolist()]
+        if self.top_k is not None:
+            predictions = sorted(predictions, key=lambda pred: pred["score"], reverse=True)[:self.top_k]
+        filtered = {**sidecar, "predictions": predictions}
+        return filtered
+
+    def filter_file(self, path):
+        filtered = self(load_inference_sidecar(path))
+        return filtered
+
+
+# %%
+# %%
+#SECTION:-------------------- setup--------------------------------------------------------------------------------------
+if __name__ == "__main__":
+    from pathlib import Path
+
+    from det3d.utils.bbox_sidecar import SidecarBoxFilter
+
+    pred_file = Path("/s/fran_storage/predictions/lidc/LIDC-PANGS/litq/litq_pt4_20191029_CAP1p5mm.json")  # Or the matching .nii.gz.
+    sidecar_path = pred_file
+    if pred_file.name.endswith(".nii.gz"):
+        sidecar_path = pred_file.with_name(pred_file.name.removesuffix(".nii.gz") + ".json")
+
+    box_filter = SidecarBoxFilter(score_min=0.0, top_k=50)
+    filtered_sidecar = box_filter.filter_file(sidecar_path)
+    best_preds = filtered_sidecar["predictions"]
+    print(f"{sidecar_path.name}: kept {len(best_preds)} boxes")
+# %%
