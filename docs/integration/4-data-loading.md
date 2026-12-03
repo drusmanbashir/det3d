@@ -21,8 +21,8 @@ flowchart TB
     direction TB
     d1["Six sequential folds at project creation<br/>F/managers/project.py<br/>Project._create_folds"]
     d2["Training fold, including empty cases when admitted<br/>D/managers/data/main.py<br/>_shard_cases_from_project_split"]
-    d3["Index eligible target rows across training cases<br/>D/managers/data/main.py<br/>InstanceCropDataset"]
-    d4["Random slots use the case draw, forced slots draw a lesion<br/>D/managers/data/transforms.py<br/>RandCropInstanceBoxd"]
+    d3["Case draw from the training fold<br/>D/managers/data/main.py<br/>train_batching"]
+    d4["Lesion slots: centre uniform in a lesion's extended centre box<br/>F/managers/data/main.py<br/>RandCropExtendedBBoxd"]
     d5["Read the crop from HDF5, shift boxes<br/>D/managers/data/main.py<br/>LoadHDF5DetCropd"]
     d6["Clip and rescale to 0-1<br/>D/managers/data/main.py<br/>DataManagerDetSource.create_transforms, Norm step"]
     d7["Mirror, affine, boxes warped by corners, on GPU<br/>D/transforms/gpu_det.py<br/>RandMirrorBoxSyncd, RandAffineBoxSyncd"]
@@ -59,11 +59,11 @@ flowchart TB
 
 **Rationale.** In nnU-Net, "Oversampling is implemented to ensure robust handling of class imbalances", with 33.3% of patches guaranteed to contain a foreground class (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Methods, Training schedule). Rare classes "could end up being ignored because they are underrepresented during training", and the oversampling is limited so that the network also sees the variability of the background (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Supplement B.1). nnDetection forces half of each batch to contain at least one object (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Fig. 1); the nnU-Net reasons are inherited, and no separate reason is stated for the 1:1 ratio or the placement of the lesion inside the patch.
 
-**det3d.** H09 applies to fresh source, LBD and RBD training. Each patch is foreground with probability `fgbg_ratio / (fgbg_ratio + 1)` (det `1`: one half, two of four on average). A foreground patch draws independently from a flat list of eligible training lesions, with replacement. The list uses remapped, size-filtered target rows and respects the plan's ignored and foreground-excluded labels. Other patches retain the uniform case draw and random location.
+**det3d.** Each patch is foreground with probability `fgbg_ratio / (fgbg_ratio + 1)` (det `1`: one half, two of four on average). A foreground patch picks one lesion of the drawn case with equal chance. Per-lesion sampling across the fold (H09, `instance_sampling`) was removed on 3 December 2026.
 
-**Placement.** H09 uses the same integer draw on each axis, from the lower edge of the det3d box up to, and excluding, its upper edge. Boxes larger than the patch are eligible. At scan edges the crop keeps its origin and pads outside the scan. Before augmentation, the selected row's box must overlap the unpadded crop by at least one voxel. A fully covered box in an instance map must contain its row ID. A partial crop can intersect an empty corner of a valid box. Missing overlap raises with the case ID and one-based lesion row. After augmentation, the tracker clips a surviving chosen box and drops it if it fails the tracker's usual retention rules. Either outcome can continue training. Historical detection checkpoints keep case-first sampling. [Setting and resume behaviour](../../../fran/fran/docs/fgbg_ratio.md)
+**Placement.** The centre is uniform in the lesion's extended centre box, read for the final patch size, so the final patch keeps at least one lesion voxel after the prezoom centre cut; the lesion may be cut by the patch border.
 
-**Implementation.** `InstanceCropDataset` in `D/managers/data/main.py` and `RandCropInstanceBoxd` in `D/managers/data/transforms.py`.
+**Implementation.** `RandCropExtendedBBoxd` in `F/managers/data/main.py`, wired in `DataManagerDetSource.create_transforms` in `D/managers/data/main.py`.
 
 ## 4.4 Oversized patch
 
