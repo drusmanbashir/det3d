@@ -309,7 +309,7 @@ if __name__ == "__main__":
 
     from det3d.inference.visualize import sidecar_pred_boxes
 
-    from fran.configs.best_runs import BEST_RUNS, run_names
+    from fran.configs.best_runs import BEST_RUNS
 
     devices = [0]
     safe_mode = True
@@ -319,7 +319,7 @@ if __name__ == "__main__":
     chunksize = 1
 
     def default_run_w():
-        return run_names(BEST_RUNS["totalseg"]["whole"])[0]
+        return BEST_RUNS["lung"]["localiser"]
 
 
 # %%
