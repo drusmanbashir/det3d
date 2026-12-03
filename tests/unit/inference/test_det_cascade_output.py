@@ -102,7 +102,7 @@ def test_retinaunet_cascade_writes_under_output(tmp_path):
     plus sidecar and markups; `run` returns one final NIfTI per input, in input order."""
     out = run_case(tmp_path, "from det3d.inference.cascade import DetSegBBoxCascadeInferer as CLS\n"
                    f"ARCH = 'retinaunet'\nMERGE_PARAMETERS = {SOTA_MERGE!r}\n" + SCENE)
-    assert out["written"] == expected_written((".json", ".mrk.json", ".nii.gz"))
+    assert out["written"] == expected_written((".json", ".mrk.json", ".nii.gz", "_points.mrk.json"))
     assert out["paths"] == [f"{out['out']}/lidc/lidc_002.nii.gz", f"{out['out']}/lidc/lidc_001.nii.gz"]
     assert out["exist"] == [True, True]
     assert (out["again"], out["recalls"]) == (out["paths"], 0)
@@ -112,7 +112,7 @@ def test_boxes_only_cascade_writes_under_output(tmp_path):
     """Boxes-only RetinaNet cascade: same layout without a seg NIfTI; its final file per input is the sidecar JSON,
     which also marks the input complete."""
     out = run_case(tmp_path, "from det3d.inference.cascade import DetBBoxCascadeInferer as CLS\nARCH = 'retinanet'\n" + SCENE)
-    assert out["written"] == expected_written((".json", ".mrk.json"))
+    assert out["written"] == expected_written((".json", ".mrk.json", "_points.mrk.json"))
     assert out["paths"] == [f"{out['out']}/lidc/lidc_002.json", f"{out['out']}/lidc/lidc_001.json"]
     assert out["exist"] == [True, True]
     assert (out["again"], out["recalls"]) == (out["paths"], 0)
