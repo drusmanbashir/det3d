@@ -28,12 +28,12 @@ flowchart TB
   end
   subgraph DT["det3d"]
     direction TB
-    d1["CLI<br/>D/run/inference/infer_det.py<br/>main"]
-    d2["Localiser crop, 10 mm margin<br/>D/inference/cascade.py<br/>DetBBoxCascadeInferer"]
+    d1["Retina U-Net CLI<br/>D/run/inference/infer_cascade.py<br/>main"]
+    d2["Localiser crop<br/>D/inference/cascade.py<br/>DetSegBBoxCascadeInferer"]
     d3["Spacing, RAS, clip and rescale<br/>D/inference/patch.py<br/>create_preprocess_transforms"]
-    d4["Sliding window if crop exceeds patch<br/>D/inference/patch.py<br/>DetPatchRetinaUNet.predict_inner"]
-    d5["Per-window decode, NMS 0.22, keep 25<br/>N/nndet/core/retina.py<br/>BaseRetinaNet.postprocess_detections_single_image"]
-    d6["Tile weight, weighted NMS 0.1, keep 25<br/>D/inference/patch.py<br/>swi_predictor, merge_tile_boxes"]
+    d4["Sliding window, eight views by default<br/>D/inference/patch.py<br/>DetPatchRetinaUNet.predict_inner"]
+    d5["Per-tile decode, NMS 0.6, keep up to 100<br/>N/nndet/core/retina.py<br/>BaseRetinaNet.postprocess_detections_single_image"]
+    d6["Merge tiles within each view, then cluster across views<br/>D/inference/patch.py<br/>make_tta_ensembler, merge_tta_views"]
     d7["Invert spacing, orientation, crop offset<br/>D/inference/post.py<br/>InvPreprocessBoxd, Offd, BoxRd"]
     d8["Save boxes in voxel and world coordinates<br/>D/utils/bbox_sidecar.py<br/>save_inference_sidecar"]
     d1 --> d2 --> d3 --> d4 --> d5 --> d6 --> d7 --> d8
@@ -46,7 +46,7 @@ flowchart TB
 
 **Rationale.** "Due to limited GPU memory, nnDetection uses sliding window inference with overlapping patches" (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). Retina U-Net states that tiling is designed "to avoid potential artifacts that arise due to effects at the patch boundaries (e.g. by allowing for sufficient overlap between patches)" (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Sec. 3.2). nnU-Net spaces adjacent predictions by half a patch "to prevent stitching artifacts" (Isensee 2020, [Automated design of deep learning methods](https://arxiv.org/abs/1904.08128), Supplementary Information B). No stated rationale found for the symmetric grid placement.
 
-**det3d today.** MONAI `SlidingWindowInferer` with overlap 0.2 (`infer_det.py`) or 0.25 (`infer_cascade.py`), used only when a side of the crop is larger than the patch; smaller crops go through the network whole. On `retinanet` the overlap is a plan value (0.25) and the command-line overlap does not reach it.
+**det3d today.** Retina U-Net uses MONAI's sliding-window grid with the checkpoint overlap or an explicit override. The default eight-view path uses it even when the crop fits in one patch.
 
 **Home.** `DetPatchRetinaUNet.predict_inner` in `D/inference/patch.py`, on top of `BaseInferer` in `F/inference/base.py`.
 
@@ -58,21 +58,19 @@ flowchart TB
 
 **Rationale.** nnDetection clusters "predictions from multiple models or different test time augmentations" with Weighted Box Clustering (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). Retina U-Net ensembles over test-time mirroring and several models "to compensate for unstable statistics on small data sets" (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Sec. 4.2); nnU-Net applies "test time augmentation by mirroring along all axes" without a stated reason (Isensee 2020, [Automated design of deep learning methods](https://arxiv.org/abs/1904.08128), Methods, Inference). No ablation of mirroring alone was found.
 
-**det3d today.** None. `D/inference/mirror_tta.py` and `D/inference/jaeger.py` are placeholders without callers. Only the segmentation-export script passes a mirror count to nnDetection's own predictor.
+**det3d today.** Retina U-Net prediction and merge-plan fitting default to the same eight views. Pass `mirror_axes=()` for identity only.
 
 **Home.** `D/inference/mirror_tta.py`, called from `DetPatchRetinaUNet.predict_inner`.
 
 ## 6.3 Per-patch filtering
 
-**nnDetection.** Inside the model, each patch keeps almost everything: score above 0, the top 10,000 candidates, class-wise NMS at IoU 0.6, at most 100 boxes. These are code defaults and are not tuned. All real selection happens later, on the whole case (6.4–6.6).
+**nnDetection.** Each tile pools candidates across levels, keeps up to 10,000, requires score > 0 and every side ≥ 0.01 voxel, then applies class-wise NMS at IoU 0.6 and keeps up to 100 boxes.
 
 **Rationale.** No stated rationale found in the nnDetection paper, its supplement or repository.
 
-**det3d today.** The same function runs with typed `postproc_params` cells: score above 0.02, top 1,000, NMS at 0.22, at most 25 boxes per window. Selection therefore happens per window, before boxes from overlapping windows meet.
+**det3d today.** Retina U-Net inference and merge-plan fitting use these defaults and the upstream tile filter for both new and existing checkpoints.
 
-**Home.** `plan_architecture_from_det3d` in `D/managers/helpers/nndet_retinaunet.py`, which copies the cells into the model.
-
-**Issues in det3d code.** C7 in [issues.md](issues.md).
+**Home.** `RetinaUNetManager.inference_tile_settings` in `D/managers/retinaunet.py`.
 
 ## 6.4 Merging tiles within one set
 
@@ -80,11 +78,9 @@ flowchart TB
 
 **Rationale.** nnDetection clusters overlaps across neighbouring patches by NMS "while weighing predictions near the center of a patch higher than predictions at the border" (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). The weight comes from Retina U-Net's patch-centre factor, which "down-weights boxes based on the distance to the input patch center, where most image context is captured" (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Sec. 3.2). nnU-Net gives the same reason for voxel weights: "the accuracy of segmentation decreases towards the borders of the window" (Isensee 2020, [Automated design of deep learning methods](https://arxiv.org/abs/1904.08128), Methods, Inference). No stated rationale found for the tile NMS IoU of 0.1 or the 1,000 and 100 box limits.
 
-**det3d today.** `swi_predictor` and `merge_tile_boxes` call the same weight and NMS functions and keep 25 boxes per case. The weight is computed after the boxes have been moved to crop coordinates, against a tile-sized centre. The formula has no lower bound, so boxes in tiles far from the crop origin get weights below 0.5 and then negative ones (measured on a sample box at tile offset (256, 256, 128): −2.5 and −1.6, against 1.0 and 0.57 in tile coordinates), which reverses the ranking among overlapping boxes. Effect on results not measured. NMS is class-wise, so one lesion can survive once per class, and the offline scorer (7.3) is class-agnostic.
+**det3d today.** The ensembler weights boxes in tile coordinates before shifting them, then uses nnDetection's per-view merge and 100-box limit. A matching plan supplies fitted thresholds.
 
 **Home.** `swi_predictor`, `box_tile_weight`, `merge_tile_boxes` in `D/inference/patch.py`.
-
-**Issues in det3d code.** A2, C3 in [issues.md](issues.md).
 
 ## 6.5 Fusion across sets
 
@@ -92,9 +88,9 @@ flowchart TB
 
 **Rationale.** Weighted Box Clustering was proposed because predictions from tiling, test-time augmentation and ensembling need consolidating, and the prior knowledge about the expected number of predictions at a position "is used to down-weight" the score for views that "did not contribute at least one box to the cluster" (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Sec. 3.2); nnDetection adopts it (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). In one 2D lung-CT example with 100 box predictions from 4 mirror settings and 5 epochs, WBC left one false positive, whereas NMS left several with scores as high as 83% (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Fig. 4). No other ablation of WBC against NMS was found.
 
-**det3d today.** None. A case has one prediction set (one checkpoint, no mirroring), so there is nothing to fuse.
+**det3d today.** The nnDetection ensembler fuses views from one checkpoint and returns every cluster that survives its final score threshold.
 
-**Home.** No natural home. What the step does: takes N box lists for the same case (from 6.2 and 6.7) plus N, and returns one list. It would sit between tile merging (6.4) and the inverse transforms (6.8).
+**Home.** `DetPatchRetinaUNet.merge_tta_views` in `D/inference/patch.py`.
 
 ## 6.6 Parameter sweep
 
@@ -102,9 +98,9 @@ flowchart TB
 
 **Rationale.** nnDetection states that "parameters which are only required during the inference procedure are empirically optimized by evaluating the performance on the validation set" (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Fig. 1), and that "due to their interdependencies" it starts from a pre-defined initialisation and optimises them sequentially (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). The raw per-set predictions are saved "to avoid multiple model prediction runs during the parameter sweeps" (nnDetection repository, [README](https://github.com/MIC-DKFZ/nnDetection/blob/main/README.md), Inference). No stated rationale found for the mean-AP target over IoU 0.10 to 0.50 or for the grids.
 
-**det3d today.** None. The corresponding values are sheet cells (`score_thresh`, `nms_thresh`, `detections_per_img`) and one code constant (tile NMS IoU 0.1). Inference output keeps every surviving box with its score; the operating threshold is applied in the scorer.
+**det3d today.** Post-training fitting runs the upstream sweep and saves the winners with the checkpoint SHA-256, mirror axes and tile filter. The Retina U-Net cascade keeps its own plan (`<ckpt stem>_cascade.json`), swept on the validation fold's localiser crops; `DetBBoxCascadeInferer.run` fits it on first use when it is missing or these inputs differ.
 
-**Home.** No natural home. What the step does: needs whole-case validation predictions saved before final filtering (7.2), a metric function (7.1), and a place to store five numbers per run that inference reads.
+**Home.** `NNDetInferer.merge_plan_stage` and `NNDetInferer.matching_merge_plan` in `D/inference/patch.py`.
 
 ## 6.7 Fold ensemble
 

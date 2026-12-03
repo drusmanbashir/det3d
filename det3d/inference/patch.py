@@ -1,4 +1,3 @@
-import hashlib
 import json
 import shutil
 import subprocess
@@ -13,6 +12,7 @@ import numpy as np
 import torch
 from det3d.geometry.nndet_boxes import from_nndet, offset_nndet_xyxyzz_boxes, to_nndet
 from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM, reference_records, validation_cases
+from det3d.inference.mirror_tta import MIRROR_AXES_BY_TTA
 from det3d.inference.transforms import LoadInferImaged
 from det3d.managers.retinanet import RetinaNetManager
 from det3d.managers.retinaunet import RetinaUNetManager
@@ -25,6 +25,7 @@ from fran.inference.helpers import (
     mirror_axes_from_params,
     mirror_view_combos,
     mirror_view_name,
+    sha256,
 )
 from fran.transforms.inferencetransforms import SqueezeListofListsd
 from fran.transforms.intensitytransforms import NormaliseClipd
@@ -42,6 +43,7 @@ class DetPatchInfererBase(BaseInferer):
     sliding_window_class = SlidingWindowInferer  # detector box callbacks consume MONAI tile coordinates
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
+    default_mirror_axes = ()
     force_slots = False  # one identity ensembler slot without mirroring (NNDetInferer mirror_views=1)
 
     def window_count(self, padded):
@@ -86,6 +88,7 @@ class DetPatchInfererBase(BaseInferer):
         ckpt=None,
         debug=False,
         save_states=None,
+        mirror_axes=None,
         **kwargs,
     ):
         self.save_states = save_states
@@ -104,6 +107,7 @@ class DetPatchInfererBase(BaseInferer):
             keys_preproc=self.keys_preproc,
             keys_postproc=self.keys_postproc,
             model_manager=self.model_manager,
+            mirror_axes=self.default_mirror_axes if mirror_axes is None else mirror_axes,
             **kwargs,
         )
 
@@ -139,6 +143,8 @@ class DetPatchInfererBase(BaseInferer):
 
 class DetPatchRetinaUNet(DetPatchInfererBase):
     save_states = None
+    default_mirror_axes = MIRROR_AXES_BY_TTA[8]
+    tile_overrides = {}
     arch_name = "RetinaUNet"
     view_score_kind = "probabilities"  # nnDetection pred_seg is the segmenter's softmax
     model_manager = RetinaUNetManager
@@ -164,6 +170,9 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
     def setup(self):
         super().setup()
         self.inferer.with_coord = True
+        self.tile_settings = self.model_manager.inference_tile_settings() | self.tile_overrides
+        for key, value in self.tile_settings.items():
+            setattr(self.model.net, key, value)
 
     def prepare_for_cascade(self):
         """Run each scan under the cascade's memory plan (tile batch and stitch device sized for this crop; an
@@ -201,14 +210,11 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         return encoder + 3 * int(pyramid.sum()) + int(pyramid.max())
 
     def inference_params(self):
-        """nnDetection's merge defaults with the net's top-k, detection cap and minimum box size."""
-        net = self.model.net
+        """nnDetection's case merge defaults."""
         import nndet.compat  # noqa: F401
         from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 
         params = BoxEnsemblerSelective.get_default_parameters()
-        params.update(model_topk=int(net.topk_candidates), model_detections_per_image=int(net.detections_per_img),
-                      remove_small_boxes=float(net.remove_small_boxes))
         return params
 
     @staticmethod
@@ -445,7 +451,7 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         if self.needs_swi(img) or slotted:
             vol = img.unsqueeze(0)
             seg, boxes, scores, labels = self.run_swi_fitting(vol, self.case_properties(batch) if slotted else None)
-            limit = self.detection_limit()
+            limit = None if slotted else self.detection_limit()
             if limit is not None:
                 keep = scores.argsort(descending=True)[:int(limit)]
                 boxes, scores, labels = boxes[keep], scores[keep], labels[keep]
@@ -501,28 +507,31 @@ class NNDetInferer(DetPatchRetinaUNet):
         save_views=False,
         tile_score_thresh=None, tile_nms_thresh=None, topk_candidates=None,
         tile_min_box=None, detections_per_img=None, model_topk=None,
-        model_iou=None, model_score_thresh=None, save_states=None,
+        model_iou=None, model_score_thresh=None, save_states=None, output=None, fit_merge_plan=True,
+        merge_mode="whole-scan",
     ):
-        """The checkpoint supplies the tile filter (`saved_tile_settings`), overlap, tile batch and merge plan.
-        Inference defaults to the original view. mirror_views is the nnDetection view count
+        """Use nnDetection tile defaults and eight views. The checkpoint supplies overlap and tile batch.
+        fit_merge_plan=False with no matching plan merges with nnDetection's defaults (runs that save states for a sweep).
+        merge_mode names the plan to load: 'whole-scan', or 'cascade' (fitted on localiser crops by the det3d cascade).
+        mirror_views is the nnDetection view count
         for mirror_axes (0 = none, 1 = one identity slot, 4 = x and y, 8 = x, y and z); give one of the two."""
         if mirror_views not in (None, 0, 1, 4, 8):
             raise ValueError(f"mirror_views={mirror_views}, expected 0, 1, 4 or 8")
         if mirror_views is not None:
             if mirror_axes is not None:
                 raise ValueError("Give mirror_views or mirror_axes, not both")
-            from det3d.inference.mirror_tta import MIRROR_AXES_BY_TTA
-
             mirror_axes = MIRROR_AXES_BY_TTA.get(mirror_views, ())
             self.force_slots = mirror_views == 1
         super().__init__(run_name, project_title=project_title, devices=devices, safe_mode=safe_mode,
                          save=save, params=params, ckpt=ckpt, debug=debug, bs=bs,
                          patch_overlap=patch_overlap, save_states=save_states, mirror_axes=mirror_axes,
-                         save_views=save_views)
+                         save_views=save_views, output=output)
         self.source_checkpoint = Path(self.ckpt).resolve()
+        self.fit_merge_plan = fit_merge_plan
+        self.merge_mode = merge_mode
         given = dict(score_thresh=tile_score_thresh, nms_thresh=tile_nms_thresh, topk_candidates=topk_candidates,
                      remove_small_boxes=tile_min_box, detections_per_img=detections_per_img)
-        self.tile_settings = saved_tile_settings(self.params["configs"]) | {k: v for k, v in given.items() if v is not None}
+        self.tile_overrides = {k: v for k, v in given.items() if v is not None}
         given = dict(model_topk=model_topk, model_iou=model_iou, model_score_thresh=model_score_thresh)
         self.merge_overrides = {k: v for k, v in given.items() if v is not None}
         self.merge_settings = dict(self.merge_overrides)
@@ -534,22 +543,21 @@ class NNDetInferer(DetPatchRetinaUNet):
 
     def setup(self):
         super().setup()
-        for key, value in self.tile_settings.items():
-            setattr(self.model.net, key, value)
-        path = self.winners_path("whole-scan")
-        if not path.is_file() or json.loads(path.read_text())["checkpoint_sha256"] != self.checkpoint_sha256:
-            self.merge_plan_stage("whole-scan")
-        self.load_winners("whole-scan")
+        self.merge_settings = dict(self.merge_overrides)
+        _, record = self.matching_merge_plan(
+            self.source_checkpoint, self.merge_mode, self.tile_settings, self.mirror_axes, self.checkpoint_sha256
+        )
+        if record is None and self.fit_merge_plan:
+            self.merge_plan_stage(self.merge_mode)
+        if record is not None or self.fit_merge_plan:
+            self.load_winners(self.merge_mode)
         self.merge_settings.update(self.merge_overrides)
 
     def detection_limit(self):
         return self.model.net.detections_per_img
 
     def inference_params(self):
-        from nndet.inference.ensembler.detection import BoxEnsemblerSelective
-
         params = super().inference_params()
-        params.update(BoxEnsemblerSelective.get_default_parameters())
         params.update(self.merge_settings)
         return params
 
@@ -619,6 +627,19 @@ class NNDetInferer(DetPatchRetinaUNet):
         if mode != "whole-scan":
             raise NotImplementedError(f"mode={mode!r}: only the whole-scan stage exists")
         path = self.winners_path(mode)
+        stage, cases, label_map = self.open_merge_stage(mode)
+        images = {case_id: case["image"] for case_id, case in cases.items()}
+        self.collect_states(images, stage / "states", stage / "gt", stage / "references", label_map)
+        record = self.sweep(images, stage / "states", stage / "gt", label_map, mode, DUSTING_THRESHOLD_MM)
+        shutil.rmtree(stage)
+        cprint(f"{self.run_name}: merge-plan stage {path.name} done, tile batch {self.inferer.sw_batch_size}, "
+               f"{record['metric']}={record['score']:.4f}", color="cyan")
+        return record
+
+    def open_merge_stage(self, mode):
+        """Stage folder `inference_plans/_stage/<stem>_<mode>/` with the validation fold's native reference boxes.
+        A stage left by another checkpoint, tile filter or mirror axes is wiped. Returns (stage, cases, label_map)."""
+        path = self.winners_path(mode)
         fold = self.dataset_params["fold"]
         plan = self.params["configs"]["plan_train"]
         try:
@@ -627,27 +648,23 @@ class NNDetInferer(DetPatchRetinaUNet):
             raise FileNotFoundError(f"{self.run_name}: merge plan {path} missing and validation data for fold {fold} "
                                     "not on this host; ship it with the checkpoint") from error
         stage = path.parent / "_stage" / path.stem
-        owner = stage / "checkpoint_sha256"
-        if stage.is_dir() and (not owner.is_file() or owner.read_text() != self.checkpoint_sha256):
+        owner = stage / "inputs.json"
+        inputs = dict(checkpoint_sha256=self.checkpoint_sha256, tile_settings=self.tile_settings,
+                      mirror_axes=list(self.mirror_axes))
+        if stage.is_dir() and (not owner.is_file() or json.loads(owner.read_text()) != inputs):
             shutil.rmtree(stage)
         (stage / "references").mkdir(parents=True, exist_ok=True)
-        owner.write_text(self.checkpoint_sha256)
+        owner.with_suffix(".tmp").write_text(json.dumps(inputs))
+        owner.with_suffix(".tmp").replace(owner)
         label_map = {label: index for index, label in enumerate(plan["fg_labels"])}
-        cprint(f"{self.run_name}: merge-plan stage {path.name} start, fold {fold}, {len(cases)} cases, "
-               f"tile batch {self.inferer.sw_batch_size}", color="cyan")
+        cprint(f"{self.run_name}: merge-plan stage {path.name} start, fold {fold}, {len(cases)} cases", color="cyan")
         for case_id, case in cases.items():
             reference = stage / "references" / f"{case_id}.json"
             if not reference.is_file():
                 records = reference_records(case["lm"], case["remapping"], plan["fg_labels"], DUSTING_THRESHOLD_MM)
                 reference.with_suffix(".tmp").write_text(json.dumps({"boxes": records}))
                 reference.with_suffix(".tmp").replace(reference)
-        images = {case_id: case["image"] for case_id, case in cases.items()}
-        self.collect_states(images, stage / "states", stage / "gt", stage / "references", label_map)
-        record = self.sweep(images, stage / "states", stage / "gt", label_map, mode, DUSTING_THRESHOLD_MM)
-        shutil.rmtree(stage)
-        cprint(f"{self.run_name}: merge-plan stage {path.name} done, tile batch {self.inferer.sw_batch_size}, "
-               f"{record['metric']}={record['score']:.4f}", color="cyan")
-        return record
+        return stage, cases, label_map
 
     @staticmethod
     def check_cohort(case_ids, pred_dir, gt_dir):
@@ -665,17 +682,33 @@ class NNDetInferer(DetPatchRetinaUNet):
 
     @cached_property
     def checkpoint_sha256(self):
-        digest = hashlib.sha256()
-        with self.source_checkpoint.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1 << 20), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
+        return sha256(self.source_checkpoint)
 
-    def winners_path(self, mode):
+    @staticmethod
+    def merge_plan_path(ckpt, mode):
         """`<run>/checkpoints/inference_plans/<ckpt stem>_<mode>.json`; mode 'whole-scan' or 'cascade'."""
         if mode not in ("whole-scan", "cascade"):
             raise ValueError(f"mode={mode!r}, expected 'whole-scan' or 'cascade'")
-        return self.source_checkpoint.parent / "inference_plans" / f"{self.source_checkpoint.stem}_{mode}.json"
+        ckpt = Path(ckpt).resolve()
+        return ckpt.parent / "inference_plans" / f"{ckpt.stem}_{mode}.json"
+
+    @classmethod
+    def matching_merge_plan(cls, ckpt, mode, tile_settings, mirror_axes, digest=None):
+        """Match fitted merge parameters to the checkpoint and its effective prediction settings."""
+        path = cls.merge_plan_path(ckpt, mode)
+        if not path.is_file():
+            return path, None
+        record = json.loads(path.read_text())
+        if (record["mode"] != mode or not record["parameters"]
+                or record.get("tile_settings") != tile_settings or record.get("mirror_axes") != list(mirror_axes)):
+            return path, None
+        digest = sha256(ckpt) if digest is None else digest
+        if record["checkpoint_sha256"] != digest:
+            return path, None
+        return path, record
+
+    def winners_path(self, mode):
+        return self.merge_plan_path(self.source_checkpoint, mode)
 
     def sweep(self, case_ids, pred_dir, gt_dir, label_map, mode="whole-scan", dusting_threshold=None):
         """Score the upstream sweep on the exact cohort. mode accepts 'whole-scan' or 'cascade';
@@ -701,6 +734,7 @@ class NNDetInferer(DetPatchRetinaUNet):
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True).strip()
         epoch = torch.load(self.source_checkpoint, map_location="cpu", weights_only=False)["epoch"]
         record = dict(checkpoint_sha256=self.checkpoint_sha256, mode=mode, epoch=epoch, mirror_axes=list(self.mirror_axes),
+                      tile_settings=self.tile_settings,
                       det3d_commit=commit, case_ids=sorted(case_ids), case_count=len(case_ids),
                       label_map=label_map, reference_dusting_threshold_mm=dusting_threshold,
                       metric=self.target_metric, score=score,
@@ -716,17 +750,11 @@ class NNDetInferer(DetPatchRetinaUNet):
         """Apply scored winners to subsequent merges. mode accepts 'whole-scan' or 'cascade'."""
         from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 
-        path = self.winners_path(mode)
-        record = json.loads(path.read_text())
-        for key, expected in (("checkpoint_sha256", self.checkpoint_sha256), ("mode", mode)):
-            if record[key] != expected:
-                raise ValueError(f"{path}: {key}={record[key]!r}, expected {expected!r}")
-        # The winners were swept on the views of that run; other views get them untuned. Records before the
-        # view axes were stored carry no key.
-        swept = record.get("mirror_axes")
-        if swept is None or tuple(swept) != tuple(self.mirror_axes):
-            print(f"MERGE_PLAN_VIEWS {path.name}: swept with mirror_axes "
-                  f"{'unrecorded' if swept is None else tuple(swept)}, running {tuple(self.mirror_axes)}", flush=True)
+        path, record = self.matching_merge_plan(
+            self.source_checkpoint, mode, self.tile_settings, self.mirror_axes, self.checkpoint_sha256
+        )
+        if record is None:
+            raise ValueError(f"{path}: merge plan missing or stale for this checkpoint, tile filter and mirror axes")
         defaults, grid = BoxEnsemblerSelective.sweep_parameters()
         params = record["parameters"].copy()
         if params.keys() != defaults.keys():

@@ -55,6 +55,8 @@ def load_retinaunet_manager(ckpt_path, device):
     )
     manager.eval()
     manager.to(device)
+    for key, value in manager.inference_tile_settings().items():
+        setattr(manager.net, key, value)
     return manager
 
 
@@ -82,13 +84,16 @@ def save_nifti_volume(arr, out_path, spacing):
     return out_path
 
 
-def predict_plan_for_inference(nndet_plan, configs):
+def predict_plan_for_inference(nndet_plan, configs, validation_postprocess=False):
     #AI
-    postprocess = postprocess_values(configs)
     plan = deepcopy(nndet_plan)
     plan["network_dim"] = 3
     plan["batch_size"] = 1
     plan["transpose_backward"] = [0, 1, 2]
+    if not validation_postprocess:
+        plan["inference_plan"] = {}
+        return plan
+    postprocess = postprocess_values(configs)
     plan["inference_plan"] = {
         "model_score_thresh": float(postprocess["score_thresh"]),
         "model_detections_per_image": int(postprocess["detections_per_img"]),
@@ -122,12 +127,12 @@ def identity_properties(spatial_shape, spacing):
 
 @torch.no_grad()
 def nndet_predict_case(
-    net, nndet_plan, configs, image, device, overlap=None, do_seg=True, mirror_axes=None, *, native_boxes=False
+    net, nndet_plan, configs, image, device, overlap=None, do_seg=True, mirror_axes=None, *,
+    native_boxes=False, validation_postprocess=False,
 ):
     #AI
-    """Use saved inference_overlap when omitted; mirror_axes=None or () runs only the original view."""
+    """Use saved inference overlap and nnDetection's default mirrors when omitted."""
     overlap = inference_overlap(configs) if overlap is None else overlap
-    mirror_axes = tuple(mirror_axes) if mirror_axes is not None else ()
     import nndet.compat  # noqa: F401
     from nndet.ptmodule.retinaunet.v001 import RetinaUNetV001
 
@@ -137,11 +142,11 @@ def nndet_predict_case(
     case_np = to_numpy(image).astype(np.float32)
     spacing = configs["plan_train"]["spacing"]
     properties = identity_properties(case_np.shape[1:], spacing)
-    plan = predict_plan_for_inference(nndet_plan, configs)
+    plan = predict_plan_for_inference(nndet_plan, configs, validation_postprocess)
     predictor = RetinaUNetV001.get_predictor(
         plan=plan,
         models=[net],
-        num_tta_transforms=tta_count(mirror_axes),
+        num_tta_transforms=None if mirror_axes is None else tta_count(mirror_axes),
         do_seg=do_seg,
         device=str(device),
         overlap=float(overlap),

@@ -1,14 +1,8 @@
-"""fran specs/run_refactor/inference_run.md "Run settings precedence" acceptance 4 (NNDetInferer and the RetinaNet window).
+"""Retina U-Net uses nnDetection tile and mirror defaults, including for older checkpoints.
 
-Defect: NNDetInferer overwrote the checkpoint's tile filter, overlap, TTA and merge settings with constructor
-defaults (0.0 / 0.6 / 100 / 10000 / 0.01, overlap 0.5, 8 views, model_iou 0.1; `patch.py:373-400`), rejected
-TTA 0, and its no-TTA merge skipped the score filter (`:172`). Unit rows: the real NNDetInferer constructor and
-setup() on synthetic checkpoints carrying the saved settings of LIDC-SOTA1 (`postprocess` sheet,
-whole-scan merge plan in `inference_plans/`) and LIDCA-OILS (`plan_train`); the model is a stub whose box filter is nnDetection's own
-`BaseRetinaNet.postprocess_detections_single_image`.
-
-MUTATION: restore `tile_nms_thresh=0.6` as the constructor default -> the d=6 box pair survives on LIDC-SOTA1 and test_lidc_sota_saved_settings reds.
-CONTROL: an explicit `tile_nms_thresh=0.5` changes only NMS (test_override_changes_one_field).
+The model-boundary stub calls nnDetection's real tile filter. Reusing the checkpoint's
+tile settings or defaulting to identity fails the default-settings rows. An explicit
+tile or mirror override still controls the corresponding setting.
 """
 import importlib.util
 import json
@@ -42,6 +36,8 @@ B.Project = lambda project_title: SimpleNamespace(project_title=project_title,  
                                                  db=Path(COMMON_PATHS["cold_storage_folder"]) / "projects" / project_title / "cases.db")
 torch.cuda.is_available = lambda: True  # BaseInferer's construction guard; every device below is the CPU
 TILE = ("score_thresh", "nms_thresh", "detections_per_img", "topk_candidates", "remove_small_boxes")
+DEFAULT_TILE = dict(score_thresh=0, nms_thresh=0.6, detections_per_img=100,
+                    topk_candidates=10000, remove_small_boxes=0.01)
 
 
 class Net:
@@ -66,14 +62,15 @@ for cls in (P.NNDetInferer, P.DetPatchRetinaNet):
 root = Path(COMMON_PATHS["checkpoints_parent_folder"]) / "lidc" / "det3d"
 
 
-def write_run(run, configs, merge=None, name="last.ckpt"):
+def write_run(run, configs, merge=None, name="last.ckpt", tile=DEFAULT_TILE, axes=(0, 1, 2)):
     path = root / run / "checkpoints" / name
     path.parent.mkdir(parents=True)
     hp = {"project_title": "lidc", "configs": configs, "lr": None}
     torch.save({"epoch": 60, "state_dict": {}, "hyper_parameters": hp, "datamodule_hyper_parameters": hp}, path)
     if merge is not None:
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
-        record = dict(checkpoint_sha256=sha, mode="whole-scan", parameters=merge)
+        record = dict(checkpoint_sha256=sha, mode="whole-scan", parameters=merge,
+                      tile_settings=tile, mirror_axes=list(axes))
         plan = path.parent / "inference_plans" / f"{path.stem}_whole-scan.json"
         plan.parent.mkdir()
         plan.write_text(json.dumps(record))
@@ -131,22 +128,23 @@ def run_case(tmp_path, code):
     return json.loads([ln for ln in result.stdout.splitlines() if ln.startswith("JSON=")][-1][5:])
 
 
-def test_lidc_sota_saved_settings(tmp_path):
+def test_lidc_sota_defaults(tmp_path):
     code = f'''
 write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r})
 inf = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc")
 inf.setup()
 net = inf.model.net
 explicit = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_views=8)
-emit(dict(effective(inf), explicit_tta=explicit.num_tta, score=kept(net, [cube(0), cube(100)], [0.019, 0.021]),
-          nms_below=kept(net, [cube(0), cube(6.8)], [0.9, 0.8]), nms_above=kept(net, [cube(0), cube(6)], [0.9, 0.8]),
+emit(dict(effective(inf), explicit_tta=explicit.num_tta,
+          score=kept(net, [cube(0), cube(100), cube(150)], [0, 0.019, 0.021]),
+          nms_below=kept(net, [cube(0), cube(2.6)], [0.9, 0.8]), nms_above=kept(net, [cube(0), cube(2)], [0.9, 0.8]),
           cap=kept(net, [cube(20 * i) for i in range(120)], [0.5] * 120)))
 '''
     out = run_case(tmp_path, code)
-    assert out["tile"] == {"score_thresh": 0.02, "nms_thresh": 0.22, "detections_per_img": 100, "topk_candidates": 1000, "remove_small_boxes": 0}
+    assert out["tile"] == {"score_thresh": 0, "nms_thresh": 0.6, "detections_per_img": 100, "topk_candidates": 10000, "remove_small_boxes": 0.01}
     assert out["merge"] == {"model_score_thresh": 0.0, "model_iou": 1e-05, "model_topk": 1000}
-    assert (out["num_tta"], out["overlap"], out["explicit_tta"]) == (0, 0.5, 8)
-    assert out["score"] == [0.021]
+    assert (out["num_tta"], out["overlap"], out["explicit_tta"]) == (8, 0.5, 8)
+    assert out["score"] == [0.019, 0.021]
     assert out["nms_below"] == [0.8, 0.9]
     assert out["nms_above"] == [0.9]
     assert len(out["cap"]) == 100
@@ -171,10 +169,11 @@ emit(dict(effective(inf), plan=str(inf.winners_path("whole-scan").relative_to(ck
     assert out["lookup"] == ["epoch0047-snapshot.ckpt"]
 
 
-def test_saved_cap_of_1000(tmp_path):
+def test_explicit_cap_of_1000(tmp_path):
     code = f'''
-write_run("CAP", configs(postprocess={{**{SOTA_POST!r}, "detections_per_img": 1000, "topk_candidates_per_level": 2000}}), merge={SOTA_MERGE!r})
-inf = P.NNDetInferer("CAP", devices="cpu", project_title="lidc")
+write_run("CAP", configs(postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r},
+          tile=dict(DEFAULT_TILE, detections_per_img=1000, topk_candidates=2000))
+inf = P.NNDetInferer("CAP", devices="cpu", project_title="lidc", detections_per_img=1000, topk_candidates=2000)
 inf.setup()
 emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(1100)], [0.5] * 1100, shape=(40000, 40000, 40000))))
 '''
@@ -183,9 +182,8 @@ emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(1
     assert len(out["cap"]) == 1000
 
 
-def test_lidca_oils_plan_train_settings(tmp_path):
-    """Tile filter from `plan_train`; the merge from its plan. Without a plan and without the fold's data on this
-    host, setup raises (no silent nnDetection-default merge)."""
+def test_lidca_oils_legacy_checkpoint(tmp_path):
+    """An older checkpoint gets the same tile defaults. A direct fit still requires validation data."""
     code = f'''
 ckpt = write_run("BARE", configs(plan_extra={OILS_PLAN!r}, dataset_params={{"fold": 0}}))
 try:
@@ -196,37 +194,46 @@ except FileNotFoundError as error:
 write_run("OILS", configs(plan_extra={OILS_PLAN!r}), merge={OILS_MERGE!r})
 inf = P.NNDetInferer("OILS", devices="cpu", project_title="lidc")
 inf.setup()
-emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(30)], [0.5] * 30), missing=missing,
+emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(120)], [0.5] * 120), missing=missing,
           plan=str(ckpt.parent / "inference_plans" / "last_whole-scan.json")))
 '''
     out = run_case(tmp_path, code)
     assert out["missing"] == (f"BARE: merge plan {out['plan']} missing and validation data for fold 0 not on this host; "
                               "ship it with the checkpoint")
-    assert out["tile"] == {"score_thresh": 0.02, "nms_thresh": 0.22, "detections_per_img": 25, "topk_candidates": 1000, "remove_small_boxes": 0}
-    assert len(out["cap"]) == 25
+    assert out["tile"] == {"score_thresh": 0, "nms_thresh": 0.6, "detections_per_img": 100, "topk_candidates": 10000, "remove_small_boxes": 0.01}
+    assert len(out["cap"]) == 100
     assert out["merge"] == {"model_score_thresh": 0.0, "model_iou": 0.1, "model_topk": 1000}
-    assert out["num_tta"] == 0
+    assert out["num_tta"] == 8
 
 
 def test_override_changes_one_field(tmp_path):
     code = f'''
-write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r})
+ckpt = write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r})
 base = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc")
 base.setup()
-inf = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc", tile_nms_thresh=0.5)
+inf = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc", tile_nms_thresh=0.5, fit_merge_plan=False)
 inf.setup()
-emit(dict(base=effective(base), given=effective(inf), nms_above=kept(inf.model.net, [cube(0), cube(6)], [0.9, 0.8])))
+stale = effective(inf)["merge"]
+plan = base.winners_path("whole-scan")
+record = json.loads(plan.read_text())
+record["tile_settings"]["nms_thresh"] = 0.5
+plan.write_text(json.dumps(record))
+inf.setup()
+emit(dict(base=effective(base), given=effective(inf), stale=stale,
+          nms_above=kept(inf.model.net, [cube(0), cube(6)], [0.9, 0.8])))
 '''
     out = run_case(tmp_path, code)
     expected = dict(out["base"], tile=dict(out["base"]["tile"], nms_thresh=0.5))
     assert out["given"] == expected
+    assert out["stale"] == {"model_score_thresh": 0.0, "model_iou": 0.1, "model_topk": 1000}  # no fit, no matching plan: nnDetection defaults
     assert out["nms_above"] == [0.8, 0.9]
 
 
 def test_tta_zero_overlap_zero_and_no_tta_score_filter(tmp_path):
     code = f'''
-write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r})
-inf = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_views=0, patch_overlap=0, model_score_thresh=0.3)
+write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}),
+          merge={SOTA_MERGE!r}, axes=())
+inf = P.NNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_axes=(), patch_overlap=0, model_score_thresh=0.3)
 inf.setup()
 boxes = torch.tensor([cube(0), cube(100)])
 _, scores, _ = inf.filter_boxes(boxes, torch.tensor([0.2, 0.4]), torch.zeros(2), torch.ones(2), (400, 400, 400))

@@ -1,4 +1,5 @@
 from copy import deepcopy
+from inspect import signature
 from pathlib import Path
 
 import nndet
@@ -58,6 +59,17 @@ class RetinaUNetManager(LossLoggingModule):
     @property
     def net(self):
         return self.nndet_module.model
+
+    @staticmethod
+    def inference_tile_settings():
+        from nndet.core.retina import BaseRetinaNet
+
+        parameters = signature(BaseRetinaNet.__init__).parameters
+        settings = {key: parameters[key].default for key in
+                    ("detections_per_img", "topk_candidates", "remove_small_boxes")}
+        # RetinaUNetModule.from_config_plan overrides these two BaseRetinaNet defaults.
+        settings.update(score_thresh=0, nms_thresh=0.6)
+        return settings
 
     @staticmethod
     def nndet_cfgs(configs):  #AI
@@ -241,7 +253,8 @@ class RetinaUNetManager(LossLoggingModule):
 
         image = batch["image"][0]
         prediction = nndet_predict_case(
-            self.net, self.nndet_plan, self.configs, image, image.device, do_seg=False, native_boxes=True
+            self.net, self.nndet_plan, self.configs, image, image.device, do_seg=False, mirror_axes=(),
+            native_boxes=True, validation_postprocess=True,
         )
         limit = postprocess_values(self.configs)["detections_per_img"]
         keep = prediction["pred_scores"][0].argsort(descending=True)[:limit]

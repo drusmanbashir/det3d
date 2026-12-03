@@ -98,7 +98,8 @@ def save(epoch):
 
 
 def setup():
-    inf = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt)
+    inf = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt,
+                        mirror_axes=None if TTA else ())
     inf.setup()
     return inf
 
@@ -125,6 +126,8 @@ except FileNotFoundError as error:
     out["missing"] = str(error)
 out["artifact_path"] = str(artifact)
 out["num_tta"] = inf.num_tta
+out["mirror_axes"] = record["mirror_axes"]
+out["tile_settings"] = record["tile_settings"]
 out["lookup"] = [p.name for p in run_checkpoints("RUN")]
 print("JSON=" + json.dumps(out))
 '''
@@ -160,3 +163,6 @@ def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_pa
                               "not on this host; ship it with the checkpoint")
     assert out["lookup"] == ["last.ckpt"]
     assert out["num_tta"] == tta
+    assert out["mirror_axes"] == ([0, 1, 2] if tta else [])
+    assert out["tile_settings"] == dict(score_thresh=0, nms_thresh=0.6, detections_per_img=100,
+                                        topk_candidates=10000, remove_small_boxes=0.01)

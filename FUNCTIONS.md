@@ -20,7 +20,7 @@ Detection LBD preprocessing uses `fran/run/preproc/analyze_resample.py --pipelin
 - `object_bounded.py` — `ObjectBoundedDataGenerator` + `_OBJWorker`: fixed_spacing PT in; strict bbox crop (`expand_by=0`); compose `LoadT,Chan,Dev,Stats,N2P,AttachGT,Int`; patch size native — train `batch_size=1`, no collate/pad → `images/`, `lms/`, `bboxes/*_bboxN.json`
 - `labelbounded.py` — scratch entry only; LBD preprocessing lives in fran `LabelBoundedDataGenerator` (`hdf5_shard_mode=det`)
 - `helpers.py` — re-exports from fran
-- `bbox_sidecar.py` — nbrhood symbols from fran; local JSON inference sidecar helpers remain
+- `det3d/utils/bbox_sidecar.py` — FRAN neighbourhood sidecar helpers, detection JSON I/O, and `SidecarBoxFilter` for confidence, top-k and optional per-class overlap suppression on saved predictions
 
 ## det/utils
 
@@ -74,7 +74,7 @@ Detection training and inference use FRAN's `NormaliseClipd.from_plan`. The work
 - `data/dual.py` — `DataManagerDualDet`: paired train/valid detection managers for `TrainerDet`; `data/batch_tfms.py` adds the GPU batch tail (`DataManagerDualDetBTfms`)
 - `data/transforms.py` — HDF5 shard/crop/case loaders (`LoadHDF5Det*`), box-centred crops (`RandCropExtendedBBoxd`, `CropDetPatchd`, `BboxCenterCropSlicesd`), `PadDetPatchd`
 - `detector_factory.py` — `resolve_detector_manager`, `build_detector_manager` (retinanet | retinaunet)
-- `retinaunet.py` — `RetinaUNetManager`: nnDetection RetinaUNetV001 built from the nested configs (the only place nnDet's flat architecture dict is made); det3d batch → nnDet targets; nnDet loss logging
+- `retinaunet.py` — `RetinaUNetManager`: builds nnDetection RetinaUNetV001 from nested configs, converts det3d batches to nnDetection targets and logs losses. `inference_tile_settings` supplies the upstream tile defaults at prediction time.
 - `det3d/managers/det_schedule.py` — SGD with step-based linear warmup and polynomial decay when the configuration supplies `warm_iterations`. For `plans.pretrained=nnfoundation`, the detection workbook’s `finetuning` sheet takes precedence. Blank selects ReduceLROnPlateau.
 
 ## run/training
@@ -87,17 +87,17 @@ Detection training and inference use FRAN's `NormaliseClipd.from_plan`. The work
 ## det3d/inference
 
 - `post.py` — `PackRetinaNetPredsd`, `PackRetinaUNetPredsd`, `InvPreprocessBoxd`, `Offd`, `BoxRd`, `SaveDetOutputd`
-- `patch.py` — `DetPatchRetinaNet`, `DetPatchRetinaUNet`, `DetPatchLBD`, `NNDetInferer` (whole-scan; settings None = checkpoint: `saved_tile_settings`, overlap, tile batch, `inference_tta`, whole-scan merge plan `inference_plans/<ckpt stem>_<mode>.json`). `NNDetInferer.merge_plan_stage(mode)`: states and references under `inference_plans/_stage/<stem>_<mode>/` (resumable per case; CUDA OOM halves the tile batch, batch 1 raises), `sweep`, atomic write, stage removed; inference_tta 0 saves the identity view as one slot; `setup()` runs it when the plan is absent or its `checkpoint_sha256` differs; `TrainerDet.fit` runs it on `last.ckpt` after training (rank 0, Retina U-Net)
+- `patch.py` — `DetPatchRetinaNet`, `DetPatchRetinaUNet`, `DetPatchLBD`, `NNDetInferer`. Retina U-Net uses nnDetection's tile filter defaults. `NNDetInferer.merge_plan_stage` resumes validation predictions per case and writes `inference_plans/<ckpt stem>_<mode>.json`. The saved plan and partial fit must match the checkpoint hash, tile filter and mirror axes. CUDA OOM halves the tile batch down to 1. `TrainerDet.fit` fits a missing or stale plan on `last.ckpt` after training (rank 0, Retina U-Net).
 - `merge_plan.py` — merge-plan stage inputs: `validation_cases(project, plan, fold)` (fold validation ids from `Project.get_train_val_case_ids`, unfiltered; images and lms from the dataset registry folder; FileNotFoundError when the host lacks them), `reference_records(lm, remapping, fg_labels)` (native voxel-edge XYZXYZ box per connected component of each kept label after `remapping_source`, label_analysis geometry and dust at `DUSTING_THRESHOLD_MM` = 1 mm PCA major axis, recorded in the artifact as `reference_dusting_threshold_mm`)
-- `cascade.py` — `DetBBoxCascadeInferer`, `DetSegBBoxCascadeInferer`: finals in `output/<proj_title>/` (`<case>.json` boxes only, `<case>.nii.gz` with seg), stages in `output/_stages/<run>/`; `run` returns the final path per input
+- `cascade.py` — `DetBBoxCascadeInferer`, `DetSegBBoxCascadeInferer`: Retina U-Net merges boxes with nnDetection's ensembler and `inference_plans/<ckpt stem>_cascade.json`, which `run` fits on the validation fold's localiser crops when missing or stale (`fit_merge_plan`, resumable; `collect_crop_states`); finals in `output/<proj_title>/` (`<case>.json` boxes only, `<case>.nii.gz` with seg), stages in `output/_stages/<run>/`; `run` returns the final path per input
 - `lbd.py` — `DetLBDRunner` (LBD `.pt` patch-only infer)
 - `lbd_pt.py` — load LBD tensors and prepare full-volume patch data
 - `patch.py` / `cascade.py` — re-exports of Det inferers
 - `transforms.py` — legacy keyed transforms (superseded by post for cascade)
 - `markups.py` — Slicer ROI Box `.mrk.json` from sidecar
 - `visualize.py` — sidecar overlay viewers
-- `retinaunet_nifti.py` — RetinaUNet tiled seg infer on LIDC2 nifti cases
-- `mirror_tta.py` — `mirror_tta_step` (nnDetection TTA, boxes and segmentation inverted) for `DetPatchRetinaUNet`; the original view is the default. Pass mirror axes or a mirror view count to opt in. `resolve_mirror_axes` reads recorded checkpoint settings. fran's `save_views` keeps each view's unflipped seg and pre-merge boxes in fran's view order.
+- `retinaunet_nifti.py` — Retina U-Net tiled segmentation export on LIDC2 with nnDetection tile, merge and mirror defaults.
+- `mirror_tta.py` — `mirror_tta_step` inverts nnDetection boxes and segmentation per view. Retina U-Net inference and plan fitting default to eight views. Pass `mirror_axes=()` for identity. `resolve_mirror_axes` reads recorded checkpoint settings. FRAN's `save_views` keeps unflipped segmentation and pre-merge boxes in FRAN's view order.
 - `jaeger.py` — placeholder (phase 5)
 
 ## run/inference

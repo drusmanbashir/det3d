@@ -1,12 +1,16 @@
 import json
+import shutil
 from copy import deepcopy
 from pathlib import Path
-from det3d.inference.patch import DetPatchRetinaNet, DetPatchRetinaUNet
+from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM
+from det3d.inference.patch import DetPatchRetinaNet, DetPatchRetinaUNet, NNDetInferer
 from det3d.inference.post import BoxRd, Offd, SaveDetOutputd, det_output_paths
 from fran.inference import helpers
 from fran.inference.cascade import CascadeInferer as FranCascadeInferer
+from fran.trainers import pinned_checkpoint
 from fran.transforms.inferencetransforms import SqueezeListofListsd
 from monai.data.meta_tensor import MetaTensor
+from utilz.helpers import chunks
 from utilz.imageviewers import ImageMaskBboxViewer
 from utilz.listify import listify
 
@@ -46,19 +50,24 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
 
     @classmethod
     def settings_lines(cls, stage, configs, ckpt, digest):
-        """fran resolved_settings hook: mirror TTA, tile box filter (`saved_tile_settings`, older runs from `plan_train`)
-        and the whole-scan merge plan; the merge plan is the extra file."""
+        """Report default mirror and tile settings and the compatible cascade merge plan."""
         from det3d.inference.mirror_tta import inference_tta
         from det3d.inference.patch import saved_tile_settings
 
-        source = "postprocess" if "postprocess" in configs else "plan_train"
-        lines = [f"{stage}.tta: 0 (default; checkpoint {inference_tta(configs)})"]
-        lines += [f"{stage}.tile_{key}: {value} (saved: {source})" for key, value in saved_tile_settings(configs).items()]
-        merge = ckpt.parent / "inference_plans" / f"{ckpt.stem}_whole-scan.json"
-        if not merge.is_file() or json.loads(merge.read_text())["checkpoint_sha256"] != digest:
-            lines.append(f"{stage}.merge: {merge.name} missing or stale (the det3d merge-plan stage writes it at setup)")
+        if not issubclass(cls.PatchInfererCls, DetPatchRetinaUNet):
+            source = "postprocess" if "postprocess" in configs else "plan_train"
+            lines = [f"{stage}.tta: 0 (default; checkpoint {inference_tta(configs)})"]
+            lines += [f"{stage}.tile_{key}: {value} (saved: {source})" for key, value in saved_tile_settings(configs).items()]
             return lines, []
-        lines.append(f"{stage}.merge: {merge.name} {json.loads(merge.read_text())['parameters']} (saved)")
+        axes = cls.PatchInfererCls.default_mirror_axes
+        tile = cls.PatchInfererCls.model_manager.inference_tile_settings()
+        lines = [f"{stage}.tta: {2 ** len(axes)} (default; mirror_axes {axes})"]
+        lines += [f"{stage}.tile_{key}: {value} (nnDetection default)" for key, value in tile.items()]
+        merge, record = NNDetInferer.matching_merge_plan(ckpt, "cascade", tile, axes, digest)
+        if record is None:
+            lines.append(f"{stage}.merge: {merge.name} missing or stale (the cascade fits it on the first run)")
+            return lines, []
+        lines.append(f"{stage}.merge: {merge.name} {record['parameters']} (auto)")
         return lines, [merge]
     write_seg = False
 
@@ -78,9 +87,12 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         debug=False,
         mirror_axes=None,
         save_views=False,
+        use_nn_inference=None,
     ):
-        """None or empty mirror_axes runs the original view only. save_views keeps every
-        mirror view: seg class scores under TTA_VIEWS_KEY and per-view box sidecars."""
+        """Retina U-Net merges boxes with nnDetection's ensembler and the checkpoint's cascade merge plan, which
+        `run` fits on the validation fold's localiser crops when it is missing or stale. use_nn_inference=False
+        keeps det3d's plain tile merge. Mirror axes are independent. Empty axes use the original view."""
+        self.use_nn_inference = use_nn_inference
         super().__init__(
             run_w,
             run_p,
@@ -113,8 +125,17 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         return imgs
 
     def setup_patch_inferer(self):
-        return self.PatchInfererCls(
+        ckpt = pinned_checkpoint(self.run_p)
+        supports_nn_merge = issubclass(self.PatchInfererCls, DetPatchRetinaUNet)
+        axes = self.mirror_axes
+        if supports_nn_merge and axes is None:
+            axes = self.PatchInfererCls.default_mirror_axes
+        if self.use_nn_inference is None:
+            self.use_nn_inference = supports_nn_merge
+
+        settings = dict(
             run_name=self.run_p,
+            ckpt=ckpt,
             output=helpers.stage_folder(self.output, self.run_p),
             project_title=self.project_title,
             devices=self.devices,
@@ -123,9 +144,74 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
             params=self.params,
             debug=self.debug,
             save=False,
-            mirror_axes=self.mirror_axes,
             save_views=self.save_views,
         )
+        if not self.use_nn_inference:
+            return self.PatchInfererCls(**settings, mirror_axes=axes)
+        if not supports_nn_merge:
+            raise ValueError("Fitted nnDetection box merging requires Retina U-Net")
+        return NNDetInferer(
+            **settings,
+            fit_merge_plan=False,
+            merge_mode="cascade",
+            mirror_axes=axes or None,
+            mirror_views=None if axes else 1,
+        )
+
+    def run(self, data: list, chunksize=12, overwrite=False, localiser_overwrite=False):
+        if self.use_nn_inference:
+            P = self.P
+            tile = P.model_manager.inference_tile_settings() | P.tile_overrides
+            _, record = P.matching_merge_plan(P.source_checkpoint, "cascade", tile, P.mirror_axes, P.checkpoint_sha256)
+            if record is None:
+                self.fit_merge_plan(chunksize)
+        return super().run(data, chunksize=chunksize, overwrite=overwrite, localiser_overwrite=localiser_overwrite)
+
+    def fit_merge_plan(self, chunksize=12, case_ids=None):
+        """Sweep nnDetection's merge parameters on this cascade's own crops of the checkpoint's validation fold and
+        write `<ckpt stem>_cascade.json`. Predicted cases are kept in the stage folder, so a stopped fit resumes.
+        case_ids restricts the cohort."""
+        P = self.P
+        P.setup()
+        stage, cases, label_map = P.open_merge_stage("cascade")
+        if case_ids is not None:
+            cases = {case_id: cases[case_id] for case_id in case_ids}
+        self.collect_crop_states(cases, stage, label_map, chunksize)
+        P.setup()
+        record = P.sweep(list(cases), stage / "states", stage / "gt", label_map, "cascade", DUSTING_THRESHOLD_MM)
+        shutil.rmtree(stage)
+        self.cuda_clear()
+        return record
+
+    def collect_crop_states(self, cases, stage, label_map, chunksize=12):
+        """Predict the localiser crop of each case into `stage/states` and write its references to `stage/gt` in
+        the crop's model grid. A case with both files is skipped."""
+        import nndet.compat  # noqa: F401
+        from nndet.inference.ensembler.detection import BoxEnsemblerSelective
+
+        P = self.P
+        states, gt = stage / "states", stage / "gt"
+        states.mkdir(exist_ok=True)
+        done = set(BoxEnsemblerSelective.get_case_ids(states))
+        todo = [case_id for case_id in cases
+                if case_id not in done or not (gt / f"{case_id}_boxes_gt.npz").is_file()]
+        P.save_states = states
+        try:
+            for sublist in chunks(todo, n_sized_chunks=chunksize):
+                images = [cases[case_id]["image"] for case_id in sublist]
+                bboxes = self.extract_fg_bboxes(self.load_images(images), overwrite=False)
+                self.patch_prediction(self.apply_bboxes(self.load_images(images), bboxes))
+                self.cuda_clear()
+                for case_id, bbox in zip(sublist, bboxes):
+                    # The crop keeps the full image's affine, so the saved grids are relative to the crop start.
+                    start = [axis.start for axis in bbox[-3:]] * 2
+                    records = json.loads((stage / "references" / f"{case_id}.json").read_text())["boxes"]
+                    records = [dict(record, bbox_xyzxyz=[v - o for v, o in zip(record["bbox_xyzxyz"], start)])
+                               for record in records]
+                    properties = BoxEnsemblerSelective.from_checkpoint(states, case_id).properties
+                    P.write_ground_truth(case_id, records, properties, label_map, gt)
+        finally:
+            P.save_states = None
 
     def decollate_case(self, batch):
         return {"image": decollate_image(batch["image"], batch["image"])}
@@ -239,7 +325,6 @@ if __name__ == "__main__":
 # %%
 # %%
 #SECTION:-------------------- setup--------------------------------------------------------------------------------------
-# SECTION:-------------------- LIDC cascade — 0 config -------------------------------------------------------------------
     run_p = "LIDC-PANGS"
     localiser = helpers.resolve_localiser("lung", "NVSEG-CT")  # NVSEG lung IDs from label_analysis.anatomy
     run_w = localiser.run
@@ -250,7 +335,8 @@ if __name__ == "__main__":
     litq_fldr = Path("/s/xnat_shadow/litq/images_unsegmented")  # no lms in xnat_shadow for these
     imgs = sorted(litq_fldr.glob("*CAP*.nii.gz"))[:5]  # CAP scans: chest in field for the lung localiser
     case_id = imgs[0].name.replace(".nii.gz", "")
-    # output = Path("/s/agent_rw/tmp/runs") / f"{run_w}_{run_p}_litq"
+    # output = Path("/s/agent_rw/tmp/runs") / f"{run_w}_{run_p}_litq_nndet"
+    output = None
     print(run_w, localiser_labels, [p.name for p in imgs])
 
 
@@ -260,25 +346,35 @@ if __name__ == "__main__":
     En = DetSegBBoxCascadeInferer(
         run_w=run_w,
         run_p=run_p,
-        # output=output,
+        output=output,
         project_title=project_title,
         devices=devices,
         localiser_labels=localiser_labels,
         safe_mode=safe_mode,
         patch_overlap=patch_overlap,
         save=True,
-        save_localiser=False,
+        save_localiser=True,
         debug=debug_,
+        mirror_axes=(),
     )
+    print("nnDetection box merge:", En.use_nn_inference, "mirror axes:", En.mirror_axes)
     print("patch postproc", En.P.keys_postproc)
     En.create_and_set_postprocess_transforms()
     print("cascade postproc", En.postprocess_tfms_keys)  # safe_mode chain, not keys_postproc
 
 # %%
-    preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite)  # final seg path per case (BaseInferer.run)
+    preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite, localiser_overwrite=False)
+# %%
+    from det3d.utils.bbox_sidecar import SidecarBoxFilter
+    sidecar_paths = [pred.with_name(pred.name.removesuffix(".nii.gz") + ".json") for pred in preds]
+    box_filter = SidecarBoxFilter(score_min=0.0, top_k=50)
+    filtered_sidecars = [box_filter.filter_file(path) for path in sidecar_paths]
+    for path, sidecar in zip(sidecar_paths, filtered_sidecars):
+        scores = [det["score"] for det in sidecar["predictions"]]
+        print(path.name, f"{len(scores)} boxes", f"scores {min(scores):.4f}–{max(scores):.4f}" if scores else "")
 
 # %%
-    sidecar = json.loads(Path(det_output_paths(En.output_folder, imgs[0])[1]).read_text())
+    sidecar = filtered_sidecars[0]
     img = sitk.GetArrayFromImage(sitk.ReadImage(str(imgs[0]))).transpose(2, 1, 0)
     img_pt = torch.from_numpy(img)
     pred_pt = torch.from_numpy(sitk.GetArrayFromImage(sitk.ReadImage(str(preds[0]))).transpose(2, 1, 0))

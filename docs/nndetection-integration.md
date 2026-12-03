@@ -45,12 +45,12 @@ Exists: **Yes** same method · **Partly** same idea, simpler or not wired · **D
 | 5.5 | Training | Cyclic rate and epoch-start weight averaging | `auto` averages 10 of 60 epochs from scratch, zero of 50 with nnFoundation | Partly | [5 § 5.5](integration/5-training.md#55-weight-averaging) |
 | 5.6 | Training | Final checkpoint is the model used everywhere | Averaged last for inference, raw best and permanent snapshots | Partly | [5 § 5.6](integration/5-training.md#56-checkpoint-choice) |
 | 5.7 | Training | Five fold runs | One fold per run, no multi-fold runner | No | [5 § 5.7](integration/5-training.md#57-folds) |
-| 6.1 | Inference | Tiling at 50% overlap, symmetric grid | MONAI sliding window at 20–25% overlap, only when the crop exceeds the patch | Partly | [6 § 6.1](integration/6-inference.md#61-tiling) |
-| 6.2 | Inference | Eight mirrored variants per patch | None (placeholder file) | No | [6 § 6.2](integration/6-inference.md#62-test-time-mirroring) |
-| 6.3 | Inference | Permissive per-patch filtering (score > 0, NMS 0.6, 100 boxes) | Strict typed values (0.02, 0.22, 25 boxes) | Different | [6 § 6.3](integration/6-inference.md#63-per-patch-filtering) |
-| 6.4 | Inference | Position-in-tile weight and weighted NMS within one prediction set | Same functions reused; weight taken after the box offset, so it can go negative | Partly | [6 § 6.4](integration/6-inference.md#64-merging-tiles-within-one-set) |
-| 6.5 | Inference | Weighted Box Clustering across mirrored variants and models | None; one prediction set per case | No | [6 § 6.5](integration/6-inference.md#65-fusion-across-sets) |
-| 6.6 | Inference | Five ensembler parameters chosen by a sweep on validation predictions | Typed thresholds | No | [6 § 6.6](integration/6-inference.md#66-parameter-sweep) |
+| 6.1 | Inference | Tiling at 50% overlap, symmetric grid | MONAI sliding-window grid at checkpoint overlap or an explicit override | Partly | [6 § 6.1](integration/6-inference.md#61-tiling) |
+| 6.2 | Inference | Eight views per tile in 3D | Same default for Retina U-Net prediction and merge-plan fitting | Yes | [6 § 6.2](integration/6-inference.md#62-test-time-mirroring) |
+| 6.3 | Inference | Tile defaults of 10,000 candidates, score > 0, minimum side 0.01, NMS 0.6, cap 100 | Same Retina U-Net defaults and upstream filter | Yes | [6 § 6.3](integration/6-inference.md#63-per-patch-filtering) |
+| 6.4 | Inference | Tile-position weight and per-view merge capped at 100 | Same upstream weight and per-view merge | Yes | [6 § 6.4](integration/6-inference.md#64-merging-tiles-within-one-set) |
+| 6.5 | Inference | Weighted Box Clustering across views and models, with no post-fusion cap | Same fusion across views of one checkpoint, keeping all surviving clusters | Partly | [6 § 6.5](integration/6-inference.md#65-fusion-across-sets) |
+| 6.6 | Inference | Five ensembler parameters fitted on validation cases | Same sweep, with plan reuse gated by checkpoint hash, tile settings and mirror axes | Yes | [6 § 6.6](integration/6-inference.md#66-parameter-sweep) |
 | 6.7 | Inference | Fold checkpoints consolidated and loaded as one ensemble | One checkpoint | No | [6 § 6.7](integration/6-inference.md#67-fold-ensemble) |
 | 6.8 | Inference | Boxes restored to the original image grid | Inverse spacing, orientation and crop offset; world coordinates saved | Yes | [6 § 6.8](integration/6-inference.md#68-restore-to-image-space) |
 | 7.1 | Evaluation | In-training metric: mean AP over IoU 0.10–0.50 on validation patches | Same evaluator on `retinaunet` | Yes | [7 § 7.1](integration/7-evaluation.md#71-in-training-metric) |
