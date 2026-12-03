@@ -25,7 +25,6 @@ from det3d.managers.data.transforms import (
     LoadHDF5DetCropd,
     LoadHDF5DetShardExtendedBBoxd,
     PadDetPatchd,
-    RandCropExtendedBBoxd,
 )
 from det3d.managers.data.tfm_debug import (
     DataManagerDualDetBTfmsTfmDebug,
@@ -91,7 +90,6 @@ __all__ = [
     "LoadHDF5DetCaseFulld",
     "LoadHDF5DetCropd",
     "LoadHDF5DetShardExtendedBBoxd",
-    "RandCropExtendedBBoxd",
     "BboxCenterCropSlicesd",
     "CropDetPatchd",
     "PadDetPatchd",

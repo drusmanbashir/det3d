@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Optional
 import pandas as pd
 import torch
-from torch.utils.data import Dataset as TorchDataset
 from det3d.managers.data.collate import (
     det_val_collate,
     lbd_det_collate,
@@ -35,6 +34,7 @@ from fran.managers.data.main import (
     DataManagerShort,
     DataManagerSource,
     DataManagerWhole,
+    RandCropExtendedBBoxd,
 )
 from fran.run.preproc.archive_preprocessed import ensure_rapid_data_folder
 from fran.transforms.imageio import TorchReader
@@ -51,7 +51,6 @@ from utilz.stringz import info_from_filename
 from utilz.fileio import load_json
 from det3d.managers.data.transforms import (
     LoadHDF5DetShardExtendedBBoxd,
-    RandCropInstanceBoxd,
     CropDetPatchd,
     BboxCenterCropSlicesd,
     PadDetPatchd,
@@ -61,33 +60,6 @@ from det3d.managers.data.transforms import (
 
 
 _FIXED = ConfigMaker.fixed()
-
-
-class InstanceCropDataset(TorchDataset):
-    """nnDetection sampling: each of a case's `num_samples` patches is, with probability pos / (pos + neg) of the
-    crop, a crop on one lesion drawn uniformly from the training fold's target rows, else a random crop of the case."""
-
-    def __init__(self, ds, crop, num_samples, label_key, excluded_labels):
-        self.ds, self.crop, self.num_samples = ds, crop, num_samples
-        self.instances = [
-            (i, lesion_id)
-            for i, row in enumerate(ds.data)
-            for lesion_id, label in enumerate(row[label_key].tolist(), start=1)
-            if label not in excluded_labels
-        ]
-
-    def __len__(self):
-        return len(self.ds)
-
-    def __getitem__(self, index):
-        p = self.crop.pos / (self.crop.pos + self.crop.neg)
-        patches = []
-        for forced in (torch.rand(self.num_samples) < p).tolist():
-            if forced and not self.instances:
-                raise ValueError("Forced foreground requested but this training fold has no eligible detection boxes")
-            case_index, lesion_id = self.instances[torch.randint(len(self.instances), ()).item()] if forced else (index, 0)
-            patches.extend(self.ds.transform(dict(self.ds.data[case_index], lesion_id=lesion_id)))
-        return patches
 
 
 class DataManagerDet(DataManager):
@@ -261,9 +233,6 @@ class DataManagerDet(DataManager):
         sampler = self.epoch_sampler("train")
         ds = self.ds
         batching = dict(batch_size=self.effective_batch_size, shuffle=sampler is None, sampler=sampler)
-        if "Rtr" in self.keys and self.dataset_params.get("instance_sampling", False):
-            excluded = set(self.plan["fg_indices_exclude"]).union(self.plan["ignore_labels"])
-            ds = InstanceCropDataset(self.ds, self.Rtr, int(self.plan["samples_per_file"]), self.label_key, excluded)
         return ds, batching
 
     def create_dataloader(self):
@@ -365,8 +334,7 @@ class DataManagerDet(DataManager):
         bbox_fn = Path(bbox_fn)
         if bbox_fn.suffix == ".csv":
             columns = ["label_org", "bbox_xyzxyz", "cent"]
-            if not (self.is_train_all_split() and self.dataset_params.get("instance_sampling", False)):
-                columns.append(self._bbox_sidecar_ext_col())
+            columns.append(self._bbox_sidecar_ext_col())
             if self.box_tracker_name == "hull":
                 columns.append("hull_xyz")
                 df = pd.read_csv(bbox_fn, usecols=lambda key: key in columns)
@@ -509,10 +477,7 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
     def create_transforms(self):
         # FRAN's LBD implementation builds a second crop from patch-specific centre ranges.
         # Detection uses the common image transforms and installs its own crop below.
-        if self.dataset_params.get("instance_sampling", False):
-            DataManager.create_transforms(self)
-        else:
-            super().create_transforms()
+        super().create_transforms()
         ik, bk, lk = self.image_key, self.box_key, self.label_key
         spatial_aug_keys = self._training_spatial_keys()
         affine_modes = ["bilinear" if k == ik else "nearest" for k in spatial_aug_keys]
@@ -520,10 +485,9 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
         patch_size = self._patch_size()
         scale = float(self.dataset_params["prezoom_scale"])
         patch_size_prezoom = tuple(int(v * scale) for v in patch_size)
-        if not self.dataset_params.get("instance_sampling", False):
-            manifest = load_json(self.data_folder / "manifest.json")
-            if list(patch_size) not in manifest["extended_bboxes_patch_sizes"]:
-                raise ValueError(f"{patch_size} missing from extended_bboxes_patch_sizes in {self.data_folder}")
+        manifest = load_json(self.data_folder / "manifest.json")
+        if list(patch_size) not in manifest["extended_bboxes_patch_sizes"]:
+            raise ValueError(f"{patch_size} missing from extended_bboxes_patch_sizes in {self.data_folder}")
         affine3d = self.configs["affine3d"]
 
         self.Ld = LoadHDF5DetShardExtendedBBoxd(
@@ -533,11 +497,11 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
             patch_size=patch_size,
             box_key=bk,
         )
-        self.Rtr = RandCropInstanceBoxd(
+        self.Rtr = RandCropExtendedBBoxd(
             keys=[ik],
             roi_size=patch_size_prezoom,
             patch_size=patch_size,
-            num_samples=1 if self.dataset_params.get("instance_sampling", False) else int(plan["samples_per_file"]),
+            num_samples=int(plan["samples_per_file"]),
             pos=self.fgbg_ratio(),
             neg=1,
             src_dims_key="src_dims",
