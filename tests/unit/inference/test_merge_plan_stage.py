@@ -8,6 +8,7 @@ without its lms raises the missing-data error; the checkpoint lookup lists only 
 
 MUTATION: drop the stage call from setup -> load_winners finds no artifact and the first row reds.
 MUTATION: drop the checkpoint_sha256 comparison from setup -> load_winners raises on the changed checkpoint.
+MUTATION: match the record's mirror_axes again -> the other-mirroring setup refits and other_mirror_runs reds.
 MUTATION: restore `num_tta > 0` as the only slot condition -> the tta 0 row raises "requires mirror slots" or finds no states.
 """
 import importlib.util
@@ -114,6 +115,8 @@ out["first"] = dict(runs=len(runs), plan=str(artifact.relative_to(ckpt.parent)),
                     merge_iou=inf.inference_params()["model_iou"] == record["parameters"]["model_iou"])
 setup()
 out["second_runs"] = len(runs)
+P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=() if TTA else None).setup()
+out["other_mirror_runs"] = len(runs)
 sha = save(61)
 setup()
 out["changed"] = dict(runs=len(runs), sha=json.loads(artifact.read_text())["checkpoint_sha256"] == sha)
@@ -158,6 +161,7 @@ def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_pa
     assert out["first"] == dict(runs=1, plan="inference_plans/last_whole-scan.json", sha=True, cases=["a", "free"],
                                 label_map={"2": 0}, dust=1.0, stage_left=False, merge_iou=True)
     assert out["second_runs"] == 1
+    assert out["other_mirror_runs"] == 1  # mirroring is chosen at inference: the plan is reused, not refitted
     assert out["changed"] == dict(runs=2, sha=True)
     assert out["missing"] == (f"RUN: merge plan {out['artifact_path']} missing and validation data for fold 0 "
                               "not on this host; ship it with the checkpoint")

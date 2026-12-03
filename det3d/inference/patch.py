@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 from collections import Counter
@@ -404,6 +405,8 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
         with TemporaryDirectory(dir=folder) as temp:
             BoxEnsembler.save_state(ensembler, Path(temp), case_id)
             name = f"{case_id}_{ensembler.ID}.pt"
+            with open(Path(temp) / name, "rb") as saved:
+                os.fsync(saved.fileno())  # on disk before the rename: a crash must not leave an empty file
             (Path(temp) / name).replace(folder / name)
 
     def slotted(self):
@@ -545,7 +548,7 @@ class NNDetInferer(DetPatchRetinaUNet):
         super().setup()
         self.merge_settings = dict(self.merge_overrides)
         _, record = self.matching_merge_plan(
-            self.source_checkpoint, self.merge_mode, self.tile_settings, self.mirror_axes, self.checkpoint_sha256
+            self.source_checkpoint, self.merge_mode, self.tile_settings, self.checkpoint_sha256
         )
         if record is None and self.fit_merge_plan:
             self.merge_plan_stage(self.merge_mode)
@@ -598,6 +601,8 @@ class NNDetInferer(DetPatchRetinaUNet):
         folder.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=folder, delete=False) as temp:
             np.savez(temp, boxes=boxes.numpy(), classes=np.asarray(classes, dtype=int))
+            temp.flush()
+            os.fsync(temp.fileno())  # on disk before the rename: a crash must not leave an empty file
         Path(temp.name).replace(folder / f"{case_id}_boxes_gt.npz")
 
     @torch.inference_mode()
@@ -693,14 +698,14 @@ class NNDetInferer(DetPatchRetinaUNet):
         return ckpt.parent / "inference_plans" / f"{ckpt.stem}_{mode}.json"
 
     @classmethod
-    def matching_merge_plan(cls, ckpt, mode, tile_settings, mirror_axes, digest=None):
-        """Match fitted merge parameters to the checkpoint and its effective prediction settings."""
+    def matching_merge_plan(cls, ckpt, mode, tile_settings, digest=None):
+        """Match fitted merge parameters to the checkpoint and tile filter. Mirror axes are not matched: one plan
+        serves whatever mirroring inference chooses (the record keeps the axes it was fitted with)."""
         path = cls.merge_plan_path(ckpt, mode)
         if not path.is_file():
             return path, None
         record = json.loads(path.read_text())
-        if (record["mode"] != mode or not record["parameters"]
-                or record.get("tile_settings") != tile_settings or record.get("mirror_axes") != list(mirror_axes)):
+        if record["mode"] != mode or not record["parameters"] or record.get("tile_settings") != tile_settings:
             return path, None
         digest = sha256(ckpt) if digest is None else digest
         if record["checkpoint_sha256"] != digest:
@@ -743,6 +748,8 @@ class NNDetInferer(DetPatchRetinaUNet):
         with NamedTemporaryFile("w", dir=path.parent, delete=False) as temp:
             json.dump(record, temp, indent=2, allow_nan=False)
             temp.write("\n")
+            temp.flush()
+            os.fsync(temp.fileno())
         Path(temp.name).replace(path)
         return record
 
@@ -751,10 +758,10 @@ class NNDetInferer(DetPatchRetinaUNet):
         from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 
         path, record = self.matching_merge_plan(
-            self.source_checkpoint, mode, self.tile_settings, self.mirror_axes, self.checkpoint_sha256
+            self.source_checkpoint, mode, self.tile_settings, self.checkpoint_sha256
         )
         if record is None:
-            raise ValueError(f"{path}: merge plan missing or stale for this checkpoint, tile filter and mirror axes")
+            raise ValueError(f"{path}: merge plan missing or stale for this checkpoint and tile filter")
         defaults, grid = BoxEnsemblerSelective.sweep_parameters()
         params = record["parameters"].copy()
         if params.keys() != defaults.keys():

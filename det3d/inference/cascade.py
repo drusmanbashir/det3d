@@ -63,7 +63,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         tile = cls.PatchInfererCls.model_manager.inference_tile_settings()
         lines = [f"{stage}.tta: {2 ** len(axes)} (default; mirror_axes {axes})"]
         lines += [f"{stage}.tile_{key}: {value} (nnDetection default)" for key, value in tile.items()]
-        merge, record = NNDetInferer.matching_merge_plan(ckpt, "cascade", tile, axes, digest)
+        merge, record = NNDetInferer.matching_merge_plan(ckpt, "cascade", tile, digest)
         if record is None:
             lines.append(f"{stage}.merge: {merge.name} missing or stale (the cascade fits it on the first run)")
             return lines, []
@@ -162,7 +162,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         if self.use_nn_inference:
             P = self.P
             tile = P.model_manager.inference_tile_settings() | P.tile_overrides
-            _, record = P.matching_merge_plan(P.source_checkpoint, "cascade", tile, P.mirror_axes, P.checkpoint_sha256)
+            _, record = P.matching_merge_plan(P.source_checkpoint, "cascade", tile, P.checkpoint_sha256)
             if record is None:
                 self.fit_merge_plan(chunksize)
         return super().run(data, chunksize=chunksize, overwrite=overwrite, localiser_overwrite=localiser_overwrite)
