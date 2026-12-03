@@ -64,32 +64,27 @@ _FIXED = ConfigMaker.fixed()
 
 
 class FoldLesionDataset(Dataset):
-    """Sample training patches with foreground probability ``pos / (pos + neg)``.
+    """nnDetection selection: each of ``crop.num_samples`` slots draws on its own, with probability
+    ``pos / (pos + neg)`` one target row of the whole fold (foreground), else one case (background).
+    The loader index only counts draws."""
 
-    For each of ``crop.num_samples`` draws, sample a foreground lesion uniformly
-    from the training fold after filtering out excluded labels, or draw a
-    background patch from the indexed case.
-    """
-
-    def __init__(self, ds, crop, label_key, excluded):
+    def __init__(self, ds, crop, label_key):
         super().__init__(ds.data, ds.transform)
         self.crop = crop
         self.lesions = [
             (case_index, row_index)
             for case_index, case in enumerate(self.data)
-            for row_index, label in enumerate(case[label_key].tolist())
-            if label not in excluded
+            for row_index in range(len(case[label_key]))
         ]
 
     def _transform(self, index):
         p = self.crop.pos / (self.crop.pos + self.crop.neg)
         patches = []
         for foreground in (torch.rand(self.crop.num_samples) < p).tolist():
-            case_index, lesion_row = index, None
             if foreground:
-                if not self.lesions:
-                    raise ValueError("Foreground crop requested but the training fold has no eligible lesions")
                 case_index, lesion_row = self.lesions[torch.randint(len(self.lesions), ()).item()]
+            else:
+                case_index, lesion_row = torch.randint(len(self.data), ()).item(), None
             patches.extend(self.transform(dict(self.data[case_index], crop_lesion_row=lesion_row)))
         return patches
 
@@ -509,8 +504,7 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
     def _create_modal_ds(self):
         ds = super()._create_modal_ds()
         if self.is_train_all_split() and "Rtr" in self.keys.replace(" ", "").split(","):
-            excluded = set(self.plan["fg_indices_exclude"]).union(self.plan["ignore_labels"])
-            ds = FoldLesionDataset(ds, self.Rtr, self.label_key, excluded)
+            ds = FoldLesionDataset(ds, self.Rtr, self.label_key)
         return ds
 
     def create_transforms(self):

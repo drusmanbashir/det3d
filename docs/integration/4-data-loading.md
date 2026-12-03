@@ -49,7 +49,7 @@ flowchart TB
 
 **Rationale.** nnDetection fixes the schedule at 60 epochs of 2500 mini-batches (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Fig. 1); no reason is stated for these numbers. For nnU-Net, "Based on experience and as a trade-off between runtime and reward, all networks are trained for 1000 epochs with one epoch being defined as iteration over 250 minibatches" (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Methods, Training schedule). The nnU-Net author states "The whole concept of epoch is kind of obsolete in patch based training" and "You can never guarantee the network sees all of the training data because of the way the patches are sampled (randomly)" (Isensee, [issue 61](https://github.com/MIC-DKFZ/nnUNet/issues/61)).
 
-**det3d.** A fixed iteration budget draws cases with replacement. A full-pass epoch shuffles the case indices once. Both use the same foreground probability per patch slot, including in a shorter final batch.
+**det3d.** Every patch slot draws on its own, with replacement, so an epoch is a number of draws and not a pass over the cases: a fixed iteration budget sets that number, otherwise it is the number of training cases.
 
 **Home.** The training `DataLoader` built in `DataManagerDetSource` (`D/managers/data/main.py`).
 
@@ -59,7 +59,7 @@ flowchart TB
 
 **Rationale.** In nnU-Net, "Oversampling is implemented to ensure robust handling of class imbalances", with 33.3% of patches guaranteed to contain a foreground class (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Methods, Training schedule). Rare classes "could end up being ignored because they are underrepresented during training", and the oversampling is limited so that the network also sees the variability of the background (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Supplement B.1). nnDetection forces half of each batch to contain at least one object (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Fig. 1); the nnU-Net reasons are inherited, and no separate reason is stated for the 1:1 ratio or the placement of the lesion inside the patch.
 
-**det3d.** Each patch is foreground with probability `fgbg_ratio / (fgbg_ratio + 1)`. A foreground slot draws one lesion uniformly from all target rows of the fold's sidecars, so in a full-pass epoch a case's own turn may yield no patch of it. A background slot uses the original case draw.
+**det3d.** Each slot is foreground with probability `fgbg_ratio / (fgbg_ratio + 1)`. A foreground slot draws one lesion uniformly from all target rows of the fold's sidecars; a background slot draws one case uniformly. No slot uses the loader's case index.
 
 **Placement.** Foreground uses the chosen lesion's extended centre box for the final patch size. The existing centre draw and clamping keep at least one voxel of its tight box after the prezoom centre cut. Background uses the existing random-crop branch.
 
