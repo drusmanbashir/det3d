@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional
 import pandas as pd
 import torch
+from torch.utils.data import Dataset as TorchDataset
 from det3d.managers.data.collate import (
     det_val_collate,
     lbd_det_collate,
@@ -28,7 +29,6 @@ from fran.configs.helpers import is_excel_None
 from fran.managers.data.main import (
     DATA_MANAGER_BATCH_SIZE,
     DataManager,
-    ForegroundCropDataset,
     DataManagerLBD,
     DataManagerPatch,
     DataManagerRBD,
@@ -63,19 +63,12 @@ from det3d.managers.data.transforms import (
 _FIXED = ConfigMaker.fixed()
 
 
-class DetectionCropDataset(ForegroundCropDataset):
-    """Use the detector's target boxes to find cases eligible for forced crops."""
+class InstanceCropDataset(TorchDataset):
+    """nnDetection sampling: each of a case's `num_samples` patches is, with probability pos / (pos + neg) of the
+    crop, a crop on one lesion drawn uniformly from the training fold's target rows, else a random crop of the case."""
 
-    def __init__(self, ds, crop, box_key):
-        positive = [i for i, row in enumerate(ds.data) if len(row[box_key])]
-        super().__init__(ds, crop, positive)
-
-
-class InstanceCropDataset(DetectionCropDataset):
-    """One independent draw per forced patch, using the fold's training target rows."""
-
-    def __init__(self, ds, crop, box_key, label_key, excluded_labels):
-        super().__init__(ds, crop, box_key)
+    def __init__(self, ds, crop, num_samples, label_key, excluded_labels):
+        self.ds, self.crop, self.num_samples = ds, crop, num_samples
         self.instances = [
             (i, lesion_id)
             for i, row in enumerate(ds.data)
@@ -83,20 +76,17 @@ class InstanceCropDataset(DetectionCropDataset):
             if label not in excluded_labels
         ]
 
-    def __getitem__(self, key):
-        index, n_random, n_forced = self._case_slots(key)
+    def __len__(self):
+        return len(self.ds)
+
+    def __getitem__(self, index):
+        p = self.crop.pos / (self.crop.pos + self.crop.neg)
         patches = []
-        if n_random:
-            row = dict(self.ds.data[index], crop_counts=(n_random, 0), lesion_id=0)
-            patches.extend(self.ds.transform(row))
-        if not n_forced:
-            return patches
-        if not self.instances:
-            raise ValueError("Forced foreground requested but this training fold has no eligible detection boxes")
-        for draw in torch.randint(len(self.instances), (n_forced,)).tolist():
-            case_index, lesion_id = self.instances[draw]
-            row = dict(self.ds.data[case_index], lesion_id=lesion_id)
-            patches.extend(self.ds.transform(row))
+        for forced in (torch.rand(self.num_samples) < p).tolist():
+            if forced and not self.instances:
+                raise ValueError("Forced foreground requested but this training fold has no eligible detection boxes")
+            case_index, lesion_id = self.instances[torch.randint(len(self.instances), ()).item()] if forced else (index, 0)
+            patches.extend(self.ds.transform(dict(self.ds.data[case_index], lesion_id=lesion_id)))
         return patches
 
 
@@ -273,9 +263,7 @@ class DataManagerDet(DataManager):
         batching = dict(batch_size=self.effective_batch_size, shuffle=sampler is None, sampler=sampler)
         if "Rtr" in self.keys and self.dataset_params.get("instance_sampling", False):
             excluded = set(self.plan["fg_indices_exclude"]).union(self.plan["ignore_labels"])
-            ds = InstanceCropDataset(self.ds, self.Rtr, self.box_key, self.label_key, excluded)
-        elif self.dataset_params["nnz_allowed"] and "Rtr" in self.keys:
-            ds = DetectionCropDataset(self.ds, self.Rtr, self.box_key)
+            ds = InstanceCropDataset(self.ds, self.Rtr, int(self.plan["samples_per_file"]), self.label_key, excluded)
         return ds, batching
 
     def create_dataloader(self):
@@ -550,12 +538,16 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
         self.Rtr = RandCropInstanceBoxd(
             keys=[ik],
             roi_size=patch_size_prezoom,
-            num_samples=int(plan["samples_per_file"]),
+            patch_size=patch_size,
+            num_samples=1 if self.dataset_params.get("instance_sampling", False) else int(plan["samples_per_file"]),
             pos=self.fgbg_ratio(),
             neg=1,
             src_dims_key="src_dims",
         )
-        self.L2 = LoadHDF5DetCropd(keys=spatial_aug_keys, box_key=bk, tracker=self.box_tracker)
+        self.L2 = LoadHDF5DetCropd(
+            keys=spatial_aug_keys, box_key=bk, tracker=self.box_tracker,
+            image_pad=self.transforms_dict["L2"].image_pad,
+        )
         self.E = EnsureChannelFirstd(keys=spatial_aug_keys)
         self.Affine = RandAffineBoxSyncd(
             spatial_keys=spatial_aug_keys,

@@ -111,7 +111,6 @@ class RandCropInstanceBoxd(RandCropExtendedBBoxd):
         end = start + size
         d.update(crop_start=tuple(start), crop_end=tuple(end),
                  crop_slices=tuple(slice(a, b) for a, b in zip(np.maximum(0, start), np.minimum(dims, end))),
-                 crop_pad=tuple(zip(np.maximum(0, -start), np.maximum(0, end - dims))),
                  sample_is_fg=True, sampled_flat_index=-1)
         # All three trackers filter the sidecar rows with the same indices as their targets.
         df = d["df"].assign(forced_lesion=np.arange(len(d["df"])) == lesion_id - 1)
@@ -237,6 +236,7 @@ class LoadHDF5DetCropd(MapTransform):
         case_path_key="hdf5_case_path",
         crop_slices_key="crop_slices",
         crop_start_key="crop_start",
+        image_pad=0.0,
         allow_missing_keys=False,
         tracker=None,
     ):
@@ -247,6 +247,7 @@ class LoadHDF5DetCropd(MapTransform):
         self.case_path_key = case_path_key
         self.crop_slices_key = crop_slices_key
         self.crop_start_key = crop_start_key
+        self.image_pad = image_pad
 
     def __call__(self, data):
         d = dict(data)
@@ -270,9 +271,12 @@ class LoadHDF5DetCropd(MapTransform):
             start = [s.start for s in crop_slices]
             end = [s.stop for s in crop_slices]
             _overlapping_lesion_box(d, bbox, start, end, loaded.get("inst"))
-            pad = d.pop("crop_pad")
-            if any(left or right for left, right in pad):
-                loaded = {key: np.pad(arr, pad) for key, arr in loaded.items()}
+        # the box may overhang the scan; pad back to the full box so crop_start translates boxes exactly
+        pad = [(s.start - a, b - s.stop) for s, a, b in zip(crop_slices, crop_start, d["crop_end"])]
+        loaded = {
+            key: np.pad(arr, pad, constant_values=self.image_pad if key == "image" else 0)
+            for key, arr in loaded.items()
+        }
         meta = {
             "filename_or_obj": f"{shard_path}:{case_path}",
             "case_id": d["case_id"],
