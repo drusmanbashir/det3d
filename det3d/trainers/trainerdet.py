@@ -565,7 +565,7 @@ if __name__ == "__main__":
     dici
 # %%
     R = tfms["Rtr"]
-    dici = R(dici)
+    dici = R(dict(dici, crop_lesion_row=None))
 # %%
     data = dici
 # %%  # T:block_start|RandCropByFlatIndicesd.__call__

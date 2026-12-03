@@ -170,7 +170,7 @@ if __name__ == "__main__":
     dici = L(dici)
 
     R = tfms["Rtr"]
-    dici = R(dici)
+    dici = R(dict(dici, crop_lesion_row=None))
     dici2=dici[0]
 
     L2 = tfms["L2"]

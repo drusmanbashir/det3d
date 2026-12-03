@@ -21,8 +21,8 @@ flowchart TB
     direction TB
     d1["Six sequential folds at project creation<br/>F/managers/project.py<br/>Project._create_folds"]
     d2["Training fold, including empty cases when admitted<br/>D/managers/data/main.py<br/>_shard_cases_from_project_split"]
-    d3["Case draw from the training fold<br/>D/managers/data/main.py<br/>train_batching"]
-    d4["Lesion slots: centre uniform in a lesion's extended centre box<br/>F/managers/data/main.py<br/>RandCropExtendedBBoxd"]
+    d3["Per slot: use the case draw for background or draw one eligible lesion uniformly from the fold<br/>D/managers/data/main.py<br/>FoldLesionDataset"]
+    d4["Foreground centre uniform in the chosen lesion's extended centre box<br/>F/managers/data/main.py<br/>RandCropExtendedBBoxd"]
     d5["Read the crop from HDF5, shift boxes<br/>D/managers/data/main.py<br/>LoadHDF5DetCropd"]
     d6["Clip and rescale to 0-1<br/>D/managers/data/main.py<br/>DataManagerDetSource.create_transforms, Norm step"]
     d7["Mirror, affine, boxes warped by corners, on GPU<br/>D/transforms/gpu_det.py<br/>RandMirrorBoxSyncd, RandAffineBoxSyncd"]
@@ -49,7 +49,7 @@ flowchart TB
 
 **Rationale.** nnDetection fixes the schedule at 60 epochs of 2500 mini-batches (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Fig. 1); no reason is stated for these numbers. For nnU-Net, "Based on experience and as a trade-off between runtime and reward, all networks are trained for 1000 epochs with one epoch being defined as iteration over 250 minibatches" (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Methods, Training schedule). The nnU-Net author states "The whole concept of epoch is kind of obsolete in patch based training" and "You can never guarantee the network sees all of the training data because of the way the patches are sampled (randomly)" (Isensee, [issue 61](https://github.com/MIC-DKFZ/nnUNet/issues/61)).
 
-**det3d.** A fixed iteration budget draws cases with replacement. A full-pass epoch shuffles the case indices once. Both use the same forced-slot rule on the resulting batch, including a shorter final batch.
+**det3d.** A fixed iteration budget draws cases with replacement. A full-pass epoch shuffles the case indices once. Both use the same foreground probability per patch slot, including in a shorter final batch.
 
 **Home.** The training `DataLoader` built in `DataManagerDetSource` (`D/managers/data/main.py`).
 
@@ -59,11 +59,11 @@ flowchart TB
 
 **Rationale.** In nnU-Net, "Oversampling is implemented to ensure robust handling of class imbalances", with 33.3% of patches guaranteed to contain a foreground class (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Methods, Training schedule). Rare classes "could end up being ignored because they are underrepresented during training", and the oversampling is limited so that the network also sees the variability of the background (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Supplement B.1). nnDetection forces half of each batch to contain at least one object (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Fig. 1); the nnU-Net reasons are inherited, and no separate reason is stated for the 1:1 ratio or the placement of the lesion inside the patch.
 
-**det3d.** Each patch is foreground with probability `fgbg_ratio / (fgbg_ratio + 1)` (det `1`: one half, two of four on average). A foreground patch picks one lesion of the drawn case with equal chance. Per-lesion sampling across the fold (H09, `instance_sampling`) was removed on 3 December 2026.
+**det3d.** Each patch is foreground with probability `fgbg_ratio / (fgbg_ratio + 1)`. A foreground slot draws one lesion uniformly from all target rows of the fold's sidecars, so in a full-pass epoch a case's own turn may yield no patch of it. A background slot uses the original case draw.
 
-**Placement.** The centre is uniform in the lesion's extended centre box, read for the final patch size, so the final patch keeps at least one lesion voxel after the prezoom centre cut; the lesion may be cut by the patch border.
+**Placement.** Foreground uses the chosen lesion's extended centre box for the final patch size. The existing centre draw and clamping keep at least one voxel of its tight box after the prezoom centre cut. Background uses the existing random-crop branch.
 
-**Implementation.** `RandCropExtendedBBoxd` in `F/managers/data/main.py`, wired in `DataManagerDetSource.create_transforms` in `D/managers/data/main.py`.
+**Implementation.** `FoldLesionDataset` selects slots on the source, LBD and RBD training path. `RandCropDetSlotd` passes the selected row or the background slot to FRAN's `RandCropExtendedBBoxd`.
 
 ## 4.4 Oversized patch
 

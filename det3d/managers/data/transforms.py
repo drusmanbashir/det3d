@@ -2,6 +2,7 @@
 
 import json
 from ast import literal_eval
+from copy import copy
 from pathlib import Path
 import numpy as np
 import torch
@@ -12,7 +13,7 @@ from fran.managers.data.valid_patch_stream import _pad_tensor_to_patch_size
 from fran.utils.bbox_sidecar import extended_bbox_df_column
 from fran.preprocessing.helpers import import_h5py
 from monai.data import MetaTensor
-from monai.transforms import MapTransform
+from monai.transforms import MapTransform, RandomizableTransform
 
 
 class LoadHDF5DetShardExtendedBBoxd(MapTransform):
@@ -74,6 +75,27 @@ class LoadHDF5DetShardExtendedBBoxd(MapTransform):
         d["src_dims"] = src_dims
         d["extended_center_boxes"] = np.asarray(center_boxes, dtype=np.int64)
         return d
+
+
+class RandCropDetSlotd(RandomizableTransform):
+    """Use FRAN's crop branches with the slot and lesion already selected."""
+
+    def __init__(self, crop):
+        super().__init__()
+        self.pos, self.neg, self.num_samples = crop.pos, crop.neg, crop.num_samples
+        self.foreground, self.background = copy(crop), copy(crop)
+        self.foreground.pos, self.foreground.neg = 1, 0
+        self.background.pos, self.background.neg = 0, 1
+        self.foreground.num_samples = self.background.num_samples = 1
+
+    def __call__(self, data):
+        sample = dict(data)
+        lesion_row = sample.pop("crop_lesion_row")
+        crop = self.background if lesion_row is None else self.foreground
+        if lesion_row is not None:
+            key = crop.extended_boxes_key
+            sample[key] = sample[key][lesion_row : lesion_row + 1]
+        return crop.set_random_state(state=self.R)(sample)
 
 
 class CropDetPatchd(MapTransform):
