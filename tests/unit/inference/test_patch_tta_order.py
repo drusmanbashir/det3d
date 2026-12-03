@@ -12,7 +12,7 @@ import nndet.compat  # noqa: F401
 from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 from nndet.inference.transforms import get_tta_transforms
 
-from det3d.inference.patch import DetPatchRetinaUNet
+from det3d.inference.patch import DetPatchRetinaUNet, NNDetInferer
 
 SHAPE = (24, 28, 20)
 OBJECT = (slice(8, 14), slice(10, 19), slice(5, 9))
@@ -40,8 +40,8 @@ class ToyNet(torch.nn.Module):  #AI
         }
 
 
-def make_inferer(num_tta):  #AI
-    inf = DetPatchRetinaUNet.__new__(DetPatchRetinaUNet)
+def make_inferer(num_tta, cls=DetPatchRetinaUNet):  #AI
+    inf = cls.__new__(cls)
     inf.model = type("M", (), {"net": ToyNet()})()
     inf.mirror_axes = MIRROR_AXES_BY_TTA[num_tta]
     inf.save_views = False
@@ -129,3 +129,24 @@ def test_saved_mirror_predictions_are_unflipped_and_boxes_are_unchanged():
     assert torch.equal(views[3], vol.flip((2, 3)))
     for key in ("stitched_seg", "merged_boxes", "merged_scores", "merged_labels"):
         assert torch.equal(standard[key], exported[key])
+
+
+def test_single_tile_identity_slot_applies_merge_settings():
+    from det3d.geometry.nndet_boxes import from_nndet
+
+    inf = make_inferer(0, NNDetInferer)
+    inf.model.plan = {"patch_size": SHAPE}
+    inf.model.eval = inf.model.net.eval
+    inf.model.net.register_parameter("anchor", torch.nn.Parameter(torch.zeros(1)))
+    inf.merge_settings = {"model_score_thresh": 0.8}
+    vol = volume()
+
+    raw = inf.predict_inner({"image": vol})["raw_pred"]
+    torch.testing.assert_close(raw["pred_scores"][0], torch.tensor([0.9, 0.4]))
+
+    inf.force_slots = True  # mirror_views=1 requests a single identity slot
+    result = inf.predict_inner({"image": vol})
+    assert "merged_boxes" in result, "one identity slot bypassed fitted box merging"
+    torch.testing.assert_close(result["merged_boxes"], from_nndet(raw["pred_boxes"][0][:1]))
+    torch.testing.assert_close(result["merged_scores"], torch.tensor([0.9]))
+    torch.testing.assert_close(result["stitched_seg"], vol)

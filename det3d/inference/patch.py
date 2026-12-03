@@ -28,6 +28,7 @@ from fran.inference.helpers import (
 )
 from fran.transforms.inferencetransforms import SqueezeListofListsd
 from fran.transforms.intensitytransforms import NormaliseClipd
+from monai.inferers import SlidingWindowInferer
 from monai.transforms import EnsureChannelFirstd, EnsureTyped, Orientationd, Spacingd, SpatialPadd
 from monai.transforms.post.dictionary import Invertd
 from tqdm import tqdm
@@ -38,9 +39,15 @@ from utilz.stringz import ast_literal_eval
 class DetPatchInfererBase(BaseInferer):
     """Det patch inference on localiser crops (or stored LBD crops when stored_input)."""
 
+    sliding_window_class = SlidingWindowInferer  # detector box callbacks consume MONAI tile coordinates
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
     force_slots = False  # one identity ensembler slot without mirroring (NNDetInferer mirror_views=1)
+
+    def window_count(self, padded):
+        patch = np.asarray(self.inferer.roi_size)
+        step = np.maximum(1, (patch * (1 - np.asarray(self.inferer.overlap))).astype(int))
+        return int(np.prod(1 + (padded - patch + step - 1) // step))
 
     def resolve_mirror_axes(self, dataset_params):
         """fran hook: the run's saved mirror axes (`det3d.inference.mirror_tta.resolve_mirror_axes`)."""
@@ -434,9 +441,10 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
     def predict_inner(self, batch):
         img = self.image_on_model_device(batch, next(self.model.net.parameters()).device)
         self.model.eval()
-        if self.needs_swi(img) or self.num_tta > 0 or self.save_states is not None:  # TTA views meet in the tile box merge
+        slotted = self.slotted()
+        if self.needs_swi(img) or slotted:
             vol = img.unsqueeze(0)
-            seg, boxes, scores, labels = self.run_swi_fitting(vol, self.case_properties(batch) if self.slotted() else None)
+            seg, boxes, scores, labels = self.run_swi_fitting(vol, self.case_properties(batch) if slotted else None)
             limit = self.detection_limit()
             if limit is not None:
                 keep = scores.argsort(descending=True)[:int(limit)]
