@@ -95,7 +95,7 @@ Detection training and inference use FRAN's `NormaliseClipd.from_plan`. The work
 - `lbd_pt.py` — load LBD tensors and prepare full-volume patch data
 - `patch.py` / `cascade.py` — re-exports of Det inferers
 - `transforms.py` — legacy keyed transforms (superseded by post for cascade)
-- `markups.py` — Slicer ROI Box `.mrk.json` from sidecar
+- `markups.py` — Slicer ROI Box `.mrk.json` from sidecar (one node per box: a Slicer ROI holds one box) plus `<case>_points.mrk.json`, one point list of all box centres (`roi_payload_to_point_list`)
 - `visualize.py` — sidecar overlay viewers
 - `retinaunet_nifti.py` — Retina U-Net tiled segmentation export on LIDC2 with nnDetection tile, merge and mirror defaults.
 - `mirror_tta.py` — `mirror_tta_step` inverts nnDetection boxes and segmentation per view. Retina U-Net inference and plan fitting default to eight views. Pass `mirror_axes=()` for identity. `resolve_mirror_axes` reads recorded checkpoint settings. FRAN's `save_views` keeps unflipped segmentation and pre-merge boxes in FRAN's view order.
@@ -109,7 +109,7 @@ Detection training and inference use FRAN's `NormaliseClipd.from_plan`. The work
 - `infer_retinaunet_lidc2_seg.py` — RetinaUNet seg infer on N LIDC2 nifti cases
 - `view_retinaunet_seg_slicer.py` — open seg NIfTI outputs in 3D Slicer
 - `view_preds.py` — view stored sidecars only (`--dir` or `--run-p`)
-- `sidecar_to_mrk.py` — batch sidecar JSON → Slicer ROI Box `.mrk.json`
+- `sidecar_to_mrk.py` — batch sidecar JSON → Slicer ROI Box `.mrk.json` + `_points.mrk.json` point list
 
 ## run/tools
 

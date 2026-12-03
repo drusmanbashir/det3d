@@ -18,6 +18,7 @@ _TEMPLATE_PATH = Path(__file__).parent / "templates" / "roi_box_markup.json"
 _DETECTION_COLORS_PATH = (
     Path(label_analysis.__file__).parent / "markup" / "templates" / "detection.json"
 )
+_POINT_LIST_TEMPLATE_PATH = Path(label_analysis.__file__).parent / "markup" / "templates" / "markup.json"
 
 
 _ROI_SHELL = None
@@ -146,10 +147,26 @@ def inference_sidecar_to_mrk_payload(sidecar, score_min=0.0):
     return payload
 
 
+def roi_payload_to_point_list(payload):
+    """#AI ROI Box markups → one Slicer point list node: every box centre, labelled, score as description.
+    A Slicer ROI node holds one box, so the ROI file loads as one node per box; this loads as one node per case."""
+    shell = json.loads(_POINT_LIST_TEMPLATE_PATH.read_text())
+    shell["controlPoints"] = [
+        dict(roi["controlPoints"][0], id=str(i + 1), description=roi["description"], associatedNodeID="")
+        for i, roi in enumerate(payload["markups"])
+    ]
+    shell["lastUsedControlPointNumber"] = len(shell["controlPoints"])
+    point_list = {"@schema": SCHEMA_URL, "markups": [shell]}
+    return point_list
+
+
 def save_inference_markups(out_fn, sidecar, score_min=0.0):
-    """#AI Write `{case}.mrk.json` beside inference sidecar."""
+    """#AI Write `{case}.mrk.json` (one ROI Box per detection) and `{case}_points.mrk.json` (all box centres in one
+    point list) beside inference sidecar."""
     payload = inference_sidecar_to_mrk_payload(sidecar, score_min=score_min)
     save_json(payload, out_fn)
+    points_fn = Path(out_fn).with_name(Path(out_fn).name.removesuffix(".mrk.json") + "_points.mrk.json")
+    save_json(roi_payload_to_point_list(payload), points_fn)
     return out_fn
 
 

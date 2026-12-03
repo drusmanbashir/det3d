@@ -366,12 +366,20 @@ if __name__ == "__main__":
     preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite, localiser_overwrite=False)
 # %%
     from det3d.utils.bbox_sidecar import SidecarBoxFilter
+    # En.run already merged boxes with the fitted cascade plan (NMS, small-box removal, score floor, per-image cap).
+    # The sweep maximises mAP@MaxDet100, so its floor stays 0.0 and up to 100 weak boxes survive: the sidecar holds
+    # them all. The operating cut is SaveDetOutputd.score_min, the one the .mrk.json already uses.
+    plan_path, plan = En.P.matching_merge_plan(En.P.source_checkpoint, "cascade", En.P.tile_settings,
+                                               En.P.checkpoint_sha256)
+    print(plan_path.name, plan["parameters"])
     sidecar_paths = [pred.with_name(pred.name.removesuffix(".nii.gz") + ".json") for pred in preds]
-    box_filter = SidecarBoxFilter(score_min=0.0, top_k=50)
+    box_filter = SidecarBoxFilter(score_min=En.postprocess_transforms_dict["Sav"].score_min)
     filtered_sidecars = [box_filter.filter_file(path) for path in sidecar_paths]
     for path, sidecar in zip(sidecar_paths, filtered_sidecars):
+        n_plan = len(json.loads(path.read_text())["predictions"])
         scores = [det["score"] for det in sidecar["predictions"]]
-        print(path.name, f"{len(scores)} boxes", f"scores {min(scores):.4f}–{max(scores):.4f}" if scores else "")
+        print(path.name, f"plan {n_plan}/{plan['parameters']['model_detections_per_image']} boxes,",
+              f"kept {len(scores)} >= {box_filter.score_min}", f"scores {min(scores):.4f}–{max(scores):.4f}" if scores else "")
 
 # %%
     sidecar = filtered_sidecars[0]
