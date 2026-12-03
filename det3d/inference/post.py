@@ -339,11 +339,13 @@ class SaveDetOutputd(MapTransform):
         label_key: str = "pred_label",
         score_key: str = "pred_score",
         view_names=(),
+        score_min: float = 0.5,
     ):
         """view_names: kept mirror views (fran order); each gets `<case>_view_<name>.json` and `.mrk.json` beside the
         merged sidecar, from its view_box_keys."""
         super().__init__(keys=[seg_key] if write_seg else [box_key])
         self.view_names = list(view_names)
+        self.score_min = score_min  # merged .mrk.json only; the sidecar keeps every detection
         self.output_dir = Path(output_dir)
         self.run_w = run_w
         self.run_p = run_p
@@ -372,7 +374,7 @@ class SaveDetOutputd(MapTransform):
             torch.zeros(1, 1, 1, 1), meta=meta
         )
 
-        def write(box_key, label_key, score_key, out_json, out_mrk):
+        def write(box_key, label_key, score_key, out_json, out_mrk, score_min=0.0):
             boxes_voxel = torch.as_tensor(d[box_key], dtype=torch.float32)
             world_batch = AffineBoxToWorldCoordinated(
                 box_keys=["boxes"], box_ref_image_keys=ref_key, affine_lps_to_ras=False,
@@ -392,9 +394,9 @@ class SaveDetOutputd(MapTransform):
                 scores=torch.as_tensor(d[score_key]),
                 boxes_pre_tfm=None,
             )
-            save_inference_markups(out_mrk, sidecar)
+            save_inference_markups(out_mrk, sidecar, score_min)
 
-        write(self.box_key, self.label_key, self.score_key, out_json, out_mrk)
+        write(self.box_key, self.label_key, self.score_key, out_json, out_mrk, self.score_min)
         d["sidecar_path"] = str(out_json)
         d["markups_path"] = str(out_mrk)
         for name in self.view_names:
