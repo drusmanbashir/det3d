@@ -358,10 +358,8 @@ class DataManagerDet(DataManager):
         ]
 
     def _bbox_sidecar_ext_col(self):
-        patch_size = self._patch_size()
-        scale = float(self.dataset_params["prezoom_scale"])
-        patch_size_prezoom = tuple(int(v * scale) for v in patch_size)
-        return extended_bbox_df_column(patch_size_manifest_key(patch_size_prezoom))
+        # Final patch size, not the prezoom box: every lesion crop keeps a lesion voxel after the centre cut.
+        return extended_bbox_df_column(patch_size_manifest_key(self._patch_size()))
 
     def _load_bbox_sidecar(self, bbox_fn):
         bbox_fn = Path(bbox_fn)
@@ -524,15 +522,15 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
         patch_size_prezoom = tuple(int(v * scale) for v in patch_size)
         if not self.dataset_params.get("instance_sampling", False):
             manifest = load_json(self.data_folder / "manifest.json")
-            if list(patch_size_prezoom) not in manifest["extended_bboxes_patch_sizes"]:
-                raise ValueError(f"{patch_size_prezoom} missing from extended_bboxes_patch_sizes in {self.data_folder}")
+            if list(patch_size) not in manifest["extended_bboxes_patch_sizes"]:
+                raise ValueError(f"{patch_size} missing from extended_bboxes_patch_sizes in {self.data_folder}")
         affine3d = self.configs["affine3d"]
 
         self.Ld = LoadHDF5DetShardExtendedBBoxd(
             keys=["case_id"],
             manifest_fn=str(self.hdf5_manifest_fn),
             data_folder=str(self.data_folder),
-            patch_size=patch_size_prezoom,
+            patch_size=patch_size,
             box_key=bk,
         )
         self.Rtr = RandCropInstanceBoxd(
