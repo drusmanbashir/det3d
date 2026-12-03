@@ -15,6 +15,7 @@ filter checks a `.nii.gz` the boxes-only cascade never writes) -> test_boxes_onl
 CONTROL: test_organ_keep_det rows (the same chain, no save) stay green.
 """
 from test_organ_keep_det import run_case
+from test_nndet_settings import SOTA_MERGE
 
 SCENE = """
 import SimpleITK as sitk
@@ -69,6 +70,17 @@ write_run("RUN-N", plan("pn", "nodes", mode="source"))
 write_run("RUN-D", dict(plan("pd", "lidc", remapping_source=NODULES_TO_2), fg_labels=[1, 2]), arch=ARCH)
 En = CLS("RUN-N", "RUN-D", [1], OUT, devices=[0], project_title="tproj", save_localiser=True)
 En.W.predict_postprocess = localiser_predict.__get__(En.W)
+if ARCH == "retinaunet":
+    # The synthetic checkpoint represents a detector that has already fitted its cascade plan.
+    patch = En.P
+    merge = patch.merge_plan_path(patch.source_checkpoint, "cascade")
+    merge.parent.mkdir()
+    merge.write_text(json.dumps({
+        "mode": "cascade",
+        "checkpoint_sha256": patch.checkpoint_sha256,
+        "tile_settings": patch.model_manager.inference_tile_settings() | patch.tile_overrides,
+        "parameters": MERGE_PARAMETERS,
+    }))
 before = {p for p in ROOT.rglob("*") if p.is_file()}
 paths = En.run(INPUTS, chunksize=2)
 written = sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob("*") if p.is_file() and p not in before)
@@ -88,7 +100,8 @@ def expected_written(final_ext):
 def test_retinaunet_cascade_writes_under_output(tmp_path):
     """Retina U-Net cascade: every write under `output`, stages under `_stages/<run>`, finals `<proj>/<case>.nii.gz`
     plus sidecar and markups; `run` returns one final NIfTI per input, in input order."""
-    out = run_case(tmp_path, "from det3d.inference.cascade import DetSegBBoxCascadeInferer as CLS\nARCH = 'retinaunet'\n" + SCENE)
+    out = run_case(tmp_path, "from det3d.inference.cascade import DetSegBBoxCascadeInferer as CLS\n"
+                   f"ARCH = 'retinaunet'\nMERGE_PARAMETERS = {SOTA_MERGE!r}\n" + SCENE)
     assert out["written"] == expected_written((".json", ".mrk.json", ".nii.gz"))
     assert out["paths"] == [f"{out['out']}/lidc/lidc_002.nii.gz", f"{out['out']}/lidc/lidc_001.nii.gz"]
     assert out["exist"] == [True, True]
