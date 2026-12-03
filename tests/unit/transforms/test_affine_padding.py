@@ -1,9 +1,9 @@
 """Affine augmentation must pad with zeros, never mirror anatomy into the patch.
 
-Defect (Fable box audit, operator review 2026-11-18): RandAffineBoxSyncd built RandAffined without padding_mode,
+Defect (Fable box audit, operator review 2026-11-18): IndependentRandAffinedBox built RandAffined without padding_mode,
 so MONAI's default reflection copied lesions across the patch edge into the image and target_seg with no box.
 nnDetection pads with a constant. Reference: every foreground voxel after the warp must come from inside the patch.
-MUTATION: drop padding_mode="zeros" in gpu_det.RandAffineBoxSyncd (reflection returns).
+MUTATION: drop padding_mode="zeros" in gpu_det.IndependentRandAffinedBox (reflection returns).
 CONTROL: an object away from the edge keeps all its voxels under the same zoom-out.
 """
 
@@ -13,7 +13,7 @@ import torch
 from monai.data import MetaTensor
 
 import det3d.managers.data  # noqa: F401  (import before gpu_det avoids a circular import)
-from det3d.transforms.gpu_det import RandAffineBoxSyncd
+from det3d.transforms.gpu_det import IndependentRandAffinedBox
 
 ZOOM_OUT = [(0.3, 0.3)] * 3
 
@@ -21,7 +21,7 @@ ZOOM_OUT = [(0.3, 0.3)] * 3
 def warp(lm):  #AI
     """Zoom out by 1.3 with the production transform; return output mask and the output->input voxel map."""
     data = {"image": MetaTensor(lm.clone()), "lm": MetaTensor(lm.clone()), "bbox": torch.zeros((0, 6))}
-    affine = RandAffineBoxSyncd(["image", "lm"], "bbox", ["bilinear", "nearest"], 1.0, None, ZOOM_OUT)
+    affine = IndependentRandAffinedBox(["image", "lm"], "bbox", ["bilinear", "nearest"], 1.0, None, ZOOM_OUT)
     affine.rand_affine.set_random_state(0)
     a0 = data["image"].meta["affine"].double()
     out = affine(data)

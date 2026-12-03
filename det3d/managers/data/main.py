@@ -20,7 +20,7 @@ from fran.preprocessing.hdf5_shards import find_hdf5_shard_folder
 from det3d.transforms.box_tracker import BOX_TRACKERS
 from fran.transforms.detection import patch_size_manifest_key
 from fran.transforms.spatialtransforms import affine_draw_kwargs
-from det3d.transforms.gpu_det import RandAffineBoxSyncd, RandMirrorBoxSyncd, ResizeWithPadOrCropBoxSyncd
+from det3d.transforms.gpu_det import IndependentRandAffinedBox, RandMirrorBoxSyncd, ResizeWithPadOrCropBoxSyncd
 from det3d.utils.bbox_sidecar import bbox_sidecar_path, load_detection_sidecar, valid_detection_box
 from fran.utils.bbox_sidecar import extended_bbox_df_column, nbrhood_df_to_detection_records
 from fran.configs.parser import ConfigMaker
@@ -548,10 +548,17 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
             image_pad=self.transforms_dict["L2"].image_pad,
         )
         self.E = EnsureChannelFirstd(keys=spatial_aug_keys)
-        self.Affine = RandAffineBoxSyncd(
+        keys = (self.keys or "").replace(" ", "")
+        prezoom = (
+            "L2" in keys.split(",")
+            and ",Affine,ResizePC," in f",{keys},"
+            and all(src >= out for src, out in zip(patch_size_prezoom, patch_size))
+        )
+        self.Affine = IndependentRandAffinedBox(
             spatial_keys=spatial_aug_keys,
             box_key=bk,
             mode=affine_modes,
+            spatial_size=patch_size if prezoom else None,
             **affine_draw_kwargs(affine3d),
             tracker=self.box_tracker,
         )

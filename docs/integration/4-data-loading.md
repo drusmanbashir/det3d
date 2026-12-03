@@ -25,7 +25,7 @@ flowchart TB
     d4["Foreground centre uniform in the chosen lesion's extended centre box<br/>F/managers/data/main.py<br/>RandCropExtendedBBoxd"]
     d5["Read the crop from HDF5, shift boxes<br/>D/managers/data/main.py<br/>LoadHDF5DetCropd"]
     d6["Clip and rescale to 0-1<br/>D/managers/data/main.py<br/>DataManagerDetSource.create_transforms, Norm step"]
-    d7["Mirror, affine, boxes warped by corners, on GPU<br/>D/transforms/gpu_det.py<br/>RandMirrorBoxSyncd, RandAffineBoxSyncd"]
+    d7["Mirror, affine, boxes warped by corners, on GPU<br/>D/transforms/gpu_det.py<br/>RandMirrorBoxSyncd, IndependentRandAffinedBox"]
     d8["Pad or crop, clip boxes, intensity transforms<br/>D/transforms/gpu_det.py<br/>build_train_gpu_tail_compose"]
     d1 --> d2 --> d3 --> d4 --> d5 --> d6 --> d7 --> d8
   end
@@ -109,7 +109,7 @@ nnDetection leaves 64% of samples spatially untouched (neither rotation nor scal
 
 **det3d today.** Stored boxes are transformed geometrically: the eight corners are warped and the axis-aligned envelope is taken, so a rotated box grows beyond the lesion. Boxes are then clipped to the patch. The label map is loaded and warped alongside the image on the `retinaunet` path (for the segmentation loss) but is not used for boxes.
 
-**Home.** After `RandAffineBoxSyncd` in the GPU tail (`D/transforms/gpu_det.py`); the conversion to the model's box format is `det3d_batch_to_nndet` in `D/managers/helpers/nndet_retinaunet.py`. Depends on 3.5 (instance identity in the mask).
+**Home.** After `IndependentRandAffinedBox` in the GPU tail (`D/transforms/gpu_det.py`); the conversion to the model's box format is `det3d_batch_to_nndet` in `D/managers/helpers/nndet_retinaunet.py`. Depends on 3.5 (instance identity in the mask).
 
 **Issues in det3d code.** D3 in [issues.md](issues.md).
 

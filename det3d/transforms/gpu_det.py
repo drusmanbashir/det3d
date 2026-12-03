@@ -62,7 +62,7 @@ class ResizeWithPadOrCropBoxSyncd(MapTransform):
         return self.tracker.translate(d, shift)
 
 
-class RandAffineBoxSyncd(MapTransform):
+class IndependentRandAffinedBox(MapTransform):
     """RandAffine on spatial keys + synchronize box tracking in the new voxel grid."""
 
     def __init__(
@@ -77,6 +77,7 @@ class RandAffineBoxSyncd(MapTransform):
         *,
         p_rotate=None,
         p_scale=None,
+        spatial_size=None,
     ):
         super().__init__(spatial_keys)
         self.box_key = box_key
@@ -91,6 +92,7 @@ class RandAffineBoxSyncd(MapTransform):
             rotate_range=rotate_range,
             scale_range=scale_range,
             padding_mode="zeros",
+            spatial_size=spatial_size,
         )
 
     def __call__(self, data):
@@ -329,7 +331,7 @@ def build_train_gpu_tail_compose(
         tracker = CornerTracker(box_key, label_key, image_key)
     return Compose(
         [
-            RandAffineBoxSyncd(
+            IndependentRandAffinedBox(
                 spatial_keys=spatial_keys,
                 box_key=box_key,
                 mode=affine_mode,

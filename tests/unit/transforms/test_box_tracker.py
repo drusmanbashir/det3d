@@ -10,7 +10,7 @@ from monai.transforms import RandAffined, Flipd, ResizeWithPadOrCropd
 
 import det3d.managers.data  # noqa: F401
 from det3d.transforms.gpu_det import (
-    RandAffineBoxSyncd,
+    IndependentRandAffinedBox,
     RandMirrorBoxSyncd,
     ResizeWithPadOrCropBoxSyncd,
 )
@@ -69,7 +69,7 @@ def run_tracker(name, lm, seed, shape):  #AI
         item["hull_xyz"] = tracker.compute(lm, rows)
     keys = ["image", key]
     flip = RandMirrorBoxSyncd(keys, "bbox", 1, axes=(2,), tracker=tracker)
-    affine = RandAffineBoxSyncd(keys, "bbox", ["bilinear", "nearest"], 1, ROTATION, None, tracker=tracker)
+    affine = IndependentRandAffinedBox(keys, "bbox", ["bilinear", "nearest"], 1, ROTATION, None, tracker=tracker)
     resize = ResizeWithPadOrCropBoxSyncd(keys, "bbox", "label", shape, tracker=tracker)
     affine.rand_affine.set_random_state(seed)
     return tracker.finalize(resize(affine(flip(item))))
@@ -96,6 +96,35 @@ def test_remeasure_matches_surviving_voxels():  #AI
     assert out["label"].tolist() == [2, 3]
     assert torch.equal(out["bbox"], torch.stack([voxel_box(ref == 2), voxel_box(ref == 3)]))
     assert torch.equal(out["lm"][0], ref)
+
+
+@pytest.mark.parametrize("patch", [(24, 24, 24), (23, 24, 25)])
+@pytest.mark.parametrize("probability", [0., 1.])
+def test_patch_affine_keeps_resizepc_image_and_box_coordinates(patch, probability):
+    lm = label_map()[:, :-1]
+    boxes, _ = rows_for(lm, [2, 3, 4])
+    keys = ["image", "lm"]
+    modes = ["bilinear", "nearest"]
+    draw = dict(rotate_range=(0.1, 0.2, 0.3), scale_range=(0.8, 1.2),
+                p_rotate=probability, p_scale=probability)
+    old = IndependentRandAffinedBox(keys, "bbox", modes, **draw)
+    new = IndependentRandAffinedBox(keys, "bbox", modes, spatial_size=patch, **draw)
+    crop = ResizeWithPadOrCropBoxSyncd(keys, "bbox", "label", patch)
+    old.rand_affine.set_random_state(5)
+    new.rand_affine.set_random_state(5)
+    data = {"image": MetaTensor(lm.float()), "lm": MetaTensor(lm), "bbox": boxes}
+
+    for active in (probability, 0., 0.):
+        for transform in (old, new):
+            transform.rand_affine.p_rotate = transform.rand_affine.p_scale = active
+        expected = crop(old(data))
+        patch_only = new(data)
+
+        assert tuple(patch_only["image"].shape[1:]) == patch
+        torch.testing.assert_close(patch_only["image"], expected["image"], atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(patch_only["lm"], expected["lm"], atol=0, rtol=0)
+        torch.testing.assert_close(patch_only["bbox"], expected["bbox"], atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(patch_only["image"].affine, expected["image"].affine, atol=1e-6, rtol=1e-6)
 
 
 def test_hull_interior_within_one_voxel():  #AI
@@ -127,7 +156,7 @@ def test_corner_same_float_bits_as_main(seed):  #AI
             "bbox": torch.tensor([[10., 11., 12., 17., 20., 23.], [0., 1., 2., 7., 9., 10.]]),
             "label": torch.tensor([2, 4])}
     f = RandMirrorBoxSyncd(["image"], "bbox", 1, axes=(BASELINE_AXIS[seed],), tracker=tracker)
-    a = RandAffineBoxSyncd(["image"], "bbox", ["bilinear"], 1, [0.4] * 3, [0.15] * 3, tracker=tracker)
+    a = IndependentRandAffinedBox(["image"], "bbox", ["bilinear"], 1, [0.4] * 3, [0.15] * 3, tracker=tracker)
     r = ResizeWithPadOrCropBoxSyncd(["image"], "bbox", "label", (25, 27, 29), tracker=tracker)
     a.rand_affine.set_random_state(seed)
     out = tracker.finalize(r(a(f(item))))
@@ -210,7 +239,7 @@ def test_hull_keeps_visible_subvoxel_extent():  #AI
     boxes, rows = rows_for(lm, [2])
     item = {"image": MetaTensor(lm), "lm": MetaTensor(lm), "bbox": boxes,
             "label": torch.tensor([2]), "hull_xyz": tracker.compute(lm, rows)}
-    affine = RandAffineBoxSyncd(
+    affine = IndependentRandAffinedBox(
         ["image", "lm"], "bbox", ["bilinear", "nearest"], 1, None,
         [(0.1, 0.1)] * 3, tracker=tracker
     )
