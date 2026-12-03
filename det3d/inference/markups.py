@@ -160,12 +160,19 @@ def roi_payload_to_point_list(payload):
     return point_list
 
 
+def markup_paths(roi_path):
+    """Paths of the ROI nodes and their matching point list."""
+    roi_path = Path(roi_path)
+    points = roi_path.with_name(roi_path.name.removesuffix(".mrk.json") + "_points.mrk.json")
+    return roi_path, points
+
+
 def save_inference_markups(out_fn, sidecar, score_min=0.0):
     """#AI Write `{case}.mrk.json` (one ROI Box per detection) and `{case}_points.mrk.json` (all box centres in one
     point list) beside inference sidecar."""
     payload = inference_sidecar_to_mrk_payload(sidecar, score_min=score_min)
-    save_json(payload, out_fn)
-    points_fn = Path(out_fn).with_name(Path(out_fn).name.removesuffix(".mrk.json") + "_points.mrk.json")
+    roi_fn, points_fn = markup_paths(out_fn)
+    save_json(payload, roi_fn)
     save_json(roi_payload_to_point_list(payload), points_fn)
     return out_fn
 

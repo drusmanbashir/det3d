@@ -57,7 +57,7 @@ def patch_predict(self, data, collate_fn=None):
         batch = SegToLabeld()(PackRetinaUNetPredsd()({"image": image(crop), "stitched_seg": seg,
                                         "merged_boxes": BOXES.clone(), "merged_labels": torch.zeros(1),
                                         "merged_scores": torch.ones(1)}))
-        batch["pred_box"], batch["pred_label"], batch["pred_score"] = BOXES.clone(), torch.zeros(1), torch.ones(1)
+        batch["pred_box"], batch["pred_label"], batch["pred_score"] = BOXES.clone(), torch.zeros(1), torch.tensor([0.7])
         batches.append(batch)
         path = self.final_path(dat["image"].meta["filename_or_obj"])
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,6 +69,8 @@ B.BaseInferer.predict_postprocess = patch_predict
 write_run("RUN-N", plan("pn", "nodes", mode="source"))
 write_run("RUN-D", dict(plan("pd", "lidc", remapping_source=NODULES_TO_2), fg_labels=[1, 2]), arch=ARCH)
 En = CLS("RUN-N", "RUN-D", [1], OUT, devices=[0], project_title="tproj", save_localiser=True)
+if ARCH == "retinanet":
+    En.output_writer.score_min = 0.75
 En.W.predict_postprocess = localiser_predict.__get__(En.W)
 if ARCH == "retinaunet":
     # The synthetic checkpoint represents a detector that has already fitted its cascade plan.
@@ -88,6 +90,9 @@ calls = len(CALLS)
 again = En.run(INPUTS, chunksize=2)
 out = dict(paths=[str(p) for p in paths], exist=[p.exists() for p in paths], written=written, out=str(OUT),
            again=[str(p) for p in again], recalls=len(CALLS) - calls)
+roi, points = En.markup_paths(INPUTS[0])
+out["counts"] = [len(json.loads(roi.read_text())["markups"]),
+                 len(json.loads(points.read_text())["markups"][0]["controlPoints"])]
 """
 
 
@@ -105,6 +110,7 @@ def test_retinaunet_cascade_writes_under_output(tmp_path):
     assert out["written"] == expected_written((".json", ".mrk.json", ".nii.gz", "_points.mrk.json"))
     assert out["paths"] == [f"{out['out']}/lidc/lidc_002.nii.gz", f"{out['out']}/lidc/lidc_001.nii.gz"]
     assert out["exist"] == [True, True]
+    assert out["counts"] == [1, 1]
     assert (out["again"], out["recalls"]) == (out["paths"], 0)
 
 
@@ -115,4 +121,5 @@ def test_boxes_only_cascade_writes_under_output(tmp_path):
     assert out["written"] == expected_written((".json", ".mrk.json", "_points.mrk.json"))
     assert out["paths"] == [f"{out['out']}/lidc/lidc_002.json", f"{out['out']}/lidc/lidc_001.json"]
     assert out["exist"] == [True, True]
+    assert out["counts"] == [0, 0]
     assert (out["again"], out["recalls"]) == (out["paths"], 0)

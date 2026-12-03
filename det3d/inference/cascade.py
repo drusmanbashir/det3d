@@ -2,6 +2,7 @@ import json
 import shutil
 from copy import deepcopy
 from pathlib import Path
+from det3d.inference.markups import markup_paths
 from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM
 from det3d.inference.patch import DetPatchRetinaNet, DetPatchRetinaUNet, NNDetInferer
 from det3d.inference.post import BoxRd, Offd, SaveDetOutputd, det_output_paths
@@ -111,6 +112,21 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
             mirror_axes=mirror_axes,
             save_views=save_views,
         )
+        self.output_writer = SaveDetOutputd(
+            output_dir=self.output_folder, run_w=self.run_w, run_p=self.run_p,
+            write_seg=self.write_seg, view_names=self.P.view_names(),
+        )
+
+    def markup_paths(self, image):
+        """The two merged markup files written for this input image."""
+        _, _, roi_path = det_output_paths(self.output_folder, image)
+        return markup_paths(roi_path)
+
+    def segmentation_names(self):
+        """Retina U-Net segments the union of its detection classes as one foreground value."""
+        if self.write_seg:
+            return (self.params["configs"]["model_params"].get("class_name"),)
+        return ()
 
     def final_path(self, image) -> Path:
         """Boxes only: the detection sidecar `<output>/<proj_title>/<case>.json`."""
@@ -254,13 +270,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
             "SqL": SqueezeListofListsd(keys=["bounding_box"]),
             "Off": Offd(box_keys=self.P.box_keys()),
             "BoxR": BoxRd(box_key=self.P.box_keys()),
-            "Sav": SaveDetOutputd(
-                output_dir=self.output_folder,
-                run_w=self.run_w,
-                run_p=self.run_p,
-                write_seg=self.write_seg,
-                view_names=self.P.view_names(),
-            ),
+            "Sav": self.output_writer,
         })
 
     def set_postprocess_tfms_keys(self):
@@ -309,18 +319,12 @@ if __name__ == "__main__":
 
     from det3d.inference.visualize import sidecar_pred_boxes
 
-    from fran.configs.best_runs import BEST_RUNS
-
     devices = [0]
     safe_mode = True
     patch_overlap = 0.5
     overwrite = True
     debug_ = False
     chunksize = 1
-
-    def default_run_w():
-        return BEST_RUNS["lung"]["localiser"]
-
 
 # %%
 # %%
