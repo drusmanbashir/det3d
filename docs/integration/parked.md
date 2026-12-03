@@ -53,6 +53,9 @@ All latent for LIDC plan 1: the LIDC h5 and CSVs were rebuilt, and the LBD spaci
 - label_analysis end-to-end stats replace `--ignore-labels` with registry organs and require a sibling `labels.yaml` (label_analysis/dataset_stats.py:330).
 - Empty or organ-only cohorts break the whole_label export or plotting (label_analysis/geometry/multiproc.py:21; dataset_stats.py:193,240).
 - nnDetection's `torch.amp` imports need a newer PyTorch than the README's pinned 1.11. The dl env is unaffected.
+- Inference (2026-12-03): cascade searches the localiser crop and MONAI's sliding-window grid starts at zero, where nnDetection tiles the whole scan on a centred grid (F/inference/cascade.py:289; N/nndet/io/patching.py:296).
+- Inference (2026-12-03): the merge plan is fitted on whole-scan validation states but applied on crops and possibly another mirror count; a missing or stale plan falls back to plain weighted NMS without clustering (D/inference/patch.py:746, :404).
+- Inference (2026-12-03): the standalone `infer_det` CLI defaults to MONAI RetinaNet, which has no tile NMS, no border weighting, no mirroring and no sweep (D/run/inference/infer_det.py:75).
 
 ## Pending
 - Parity harness design: /s/agent_rw/tmp/ccc/sessions/ccc-det3d-0a6ad8c8-2/packets/summary-msg-20261117T215514-a47082.md
