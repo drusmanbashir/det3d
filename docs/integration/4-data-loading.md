@@ -71,9 +71,9 @@ flowchart TB
 
 **Rationale.** In nnU-Net, "Sampled patches are initially larger than the patch size used for training. This results in less out of boundary values (here 0) being introduced during data augmentation when rotation and scaling is applied" (Isensee 2021, [nnU-Net](https://arxiv.org/abs/1904.08128), Supplement D). The nnDetection maintainer states: "The extracted patch size is bigger than the training patch size to avoid border artefacts during the augmentation step" (Baumgartner, [issue 67](https://github.com/MIC-DKFZ/nnDetection/issues/67)).
 
-**det3d today.** The crop is read at final size and the affine is applied to it, so rotated or shrunk samples are filled at the borders. A `prezoom_scale` mechanism (`patch_size_prezoom`, extended-box columns at 1.1, 1.2, 1.4 times the patch) exists and is set to 1.0.
+**det3d.** The training crop is cut at nnDetection's generator size, computed by nnDetection's `get_patch_size` from det3d's own `affine3d` rotation and scale ranges (axes reversed to z,y,x for the call): `(192,128,80)` becomes `(294,295,190)`. The affine runs on that box and `ResizeWithPadOrCropBoxSyncd` cuts the final patch. The `prezoom_scale` cell is not read for this crop.
 
-**Home.** `prezoom_scale` in dataset parameters, consumed by the training crop and `ResizeWithPadOrCropBoxSyncd`.
+**Home.** `DataManagerDetSource.create_transforms` in `D/managers/data/main.py`.
 
 **Issues in det3d code.** A6 in [issues.md](issues.md).
 

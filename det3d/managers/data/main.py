@@ -49,6 +49,7 @@ from monai.transforms import (
 from fran.utils.folder_names import FolderNames
 from utilz.stringz import info_from_filename
 from utilz.fileio import load_json
+from nndet.io.augmentation.base import get_patch_size
 from det3d.managers.data.transforms import (
     LoadHDF5DetShardExtendedBBoxd,
     RandCropDetSlotd,
@@ -516,12 +517,13 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
         affine_modes = ["bilinear" if k == ik else "nearest" for k in spatial_aug_keys]
         plan = self.plan
         patch_size = self._patch_size()
-        scale = float(self.dataset_params["prezoom_scale"])
-        patch_size_prezoom = tuple(int(v * scale) for v in patch_size)
+        affine3d = self.configs["affine3d"]
+        # nnDetection's generator patch for these rotation and scale ranges; it orders axes z,y,x.
+        patch_size_prezoom = tuple(int(v) for v in get_patch_size(
+            patch_size[::-1], *affine3d["rotate_range"][::-1], affine3d["scale_range"])[::-1])
         manifest = load_json(self.data_folder / "manifest.json")
         if list(patch_size) not in manifest["extended_bboxes_patch_sizes"]:
             raise ValueError(f"{patch_size} missing from extended_bboxes_patch_sizes in {self.data_folder}")
-        affine3d = self.configs["affine3d"]
 
         self.Ld = LoadHDF5DetShardExtendedBBoxd(
             keys=["case_id"],
