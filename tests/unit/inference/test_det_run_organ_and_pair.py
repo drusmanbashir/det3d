@@ -104,13 +104,11 @@ out = dict(labels=labels, reference=reference)
 for cls in (DetSegBBoxCascadeInferer, DetBBoxCascadeInferer):
     En = cls("NVSEG-CT", "RUN-D", labels, PREDS.parent / "out", devices=[0], project_title="tproj")
     bbox = En.extract_fg_bboxes([{"image": MetaTensor(torch.zeros(1), meta={"filename_or_obj": str(PREDS.parent / "lidc_001.nii.gz")})}])[0]
-    out[cls.__name__] = dict(stage=type(En.W).__name__, names=En.W.labels, bbox=[[s.start, s.stop] for s in bbox])
+    out[cls.__name__] = dict(stage=type(En.W).__name__, labels=En.W.labels, bbox=[[s.start, s.stop] for s in bbox])
 out["prompts"] = prompts
 """)
     lobes = [28, 29, 30, 31, 32]  # anatomy.NVSEG.ids("lung")
     assert out["labels"] == lobes
     assert out["prompts"] == [lobes, lobes]
-    names = ["left lung upper lobe", "left lung lower lobe", "right lung upper lobe", "right lung middle lobe",
-             "right lung lower lobe"]
     for name in ("DetSegBBoxCascadeInferer", "DetBBoxCascadeInferer"):
-        assert out[name] == {"stage": "NVSegInferer", "names": names, "bbox": out["reference"]}, name
+        assert out[name] == {"stage": "NVSegInferer", "labels": lobes, "bbox": out["reference"]}, name

@@ -67,7 +67,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         run_w,
         run_p,
         localiser_labels,
-        output,  # final predictions folder; stage intermediates go under output/_stages/<stage>
+        output=None,  # final predictions folder (None: project predictions_folder / run_p); stages under output/_stages/<stage>
         project_title=None,
         devices=(0,),
         safe_mode=False,
@@ -223,7 +223,7 @@ if __name__ == "__main__":
 
     from det3d.inference.visualize import sidecar_pred_boxes
 
-    from fran.configs.best_runs import BEST_RUNS, run_entries
+    from fran.configs.best_runs import BEST_RUNS, run_names
 
     devices = [0]
     safe_mode = True
@@ -233,7 +233,7 @@ if __name__ == "__main__":
     chunksize = 1
 
     def default_run_w():
-        return run_entries(BEST_RUNS["totalseg"]["whole"])[0].name
+        return run_names(BEST_RUNS["totalseg"]["whole"])[0]
 
 
 # %%
@@ -250,7 +250,7 @@ if __name__ == "__main__":
     litq_fldr = Path("/s/xnat_shadow/litq/images_unsegmented")  # no lms in xnat_shadow for these
     imgs = sorted(litq_fldr.glob("*CAP*.nii.gz"))[:5]  # CAP scans: chest in field for the lung localiser
     case_id = imgs[0].name.replace(".nii.gz", "")
-    output = Path("/s/agent_rw/tmp/runs") / f"{run_w}_{run_p}_litq"
+    # output = Path("/s/agent_rw/tmp/runs") / f"{run_w}_{run_p}_litq"
     print(run_w, localiser_labels, [p.name for p in imgs])
 
 
@@ -260,9 +260,8 @@ if __name__ == "__main__":
     En = DetSegBBoxCascadeInferer(
         run_w=run_w,
         run_p=run_p,
-        output=output,
+        # output=output,
         project_title=project_title,
-
         devices=devices,
         localiser_labels=localiser_labels,
         safe_mode=safe_mode,
