@@ -298,73 +298,35 @@ class TrainerDet(Trainer):
 # %%
 if __name__ == "__main__":
 # SECTION:-------------------- setup<--------------------------------------------------------------------------------------
+    from fran.configs.defaults import gpu_fit_key
     from fran.managers import Project
     from torch import Tensor
     from utilz.imageviewers import ImageBBoxViewer
 
     from det3d.configs.parser import ConfigMakerDet
+    from det3d.planning.c002 import fit_plan
 
     project_title = "lidc"
-    plan_id = 3
+    plan_id = 1
+    device_id = 0
 
     P = Project(project_title)
     C = ConfigMakerDet(P)
-    C.setup(plan_id)
+    gpu_key = gpu_fit_key(device_id)
+    C.setup(plan_id, gpu_key=gpu_key, load_gpu_fit=False)
+    fit_plan(P, C, C.configs["plan_train"], device_id, refit=False)
+    C.setup(plan_id, gpu_key=gpu_key)
     conf = C.configs
-    conf["dataset_params"]["fold"] = 0
 
 # %%
 # SECTION:-------------------- TRAINING --------------------------------------------------------------------------------------
-    from det3d.managers.data.tfm_debug import KEYS_ITEM_NO_SPATIAL
-
-    conf["model_params"]["arch"] = "retinanet"
-    print(conf["dataset_params"]["prezoom_scale"])
-
-    bs = 8
-    device_id = 0
-    batch_tfms = False
-    wandb = True
-    run_name = "LIDCA-GYRO"
-    run_name = None
-
-# %%
-    tags = []
-    description = "upgradefrom LIDCA-GYRO using nndet params"
-    lr = None
-    debug_ = False
-    debug_tfm_keys = KEYS_ITEM_NO_SPATIAL
-    profiler = False
-    compiled = False
-    cbs = []
-    wandb_grid_epoch_freq = 20
-    val_every_n_epochs = 2
-    train_indices = 50
-    train_indices = None
-    val_indices = None
-    val_sampling = 1.0
-    epochs = 500
-# SECTION:-------------------- TRAINING --------------------------------------------------------------------------------------
-    Tm = TrainerDet(P.project_title, conf, run_name)
+    Tm = TrainerDet(P.project_title, conf)
 # %%
     Tm.setup(
-        compiled=compiled,
-        train_indices=train_indices,
-        val_indices=val_indices,
-        val_sampling=val_sampling,
-        val_every_n_epochs=val_every_n_epochs,
-        cbs=cbs,
-        debug=debug_,
-        debug_tfm_keys=debug_tfm_keys,
-        batch_size=bs,
-        batch_tfms=batch_tfms,
         devices=[device_id],
-        epochs=epochs,
-        profiler=profiler,
-        wandb=wandb,
-        wandb_grid_epoch_freq=wandb_grid_epoch_freq,
-        tags=tags,
-        description=description,
-        lr=lr,
+        batch_tfms=False,
+        val_every_n_epochs=2,
+        wandb_grid_epoch_freq=20,
     )
 
 # %%
