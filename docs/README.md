@@ -1,6 +1,6 @@
 # det3d docs
 
-Short notes on non-obvious design. CLI and run scripts: repo `README.md` and `FUNCTIONS.md`.
+Short notes on non-obvious design. CLI and run scripts: repo `README.md`.
 
 | Topic | File |
 |-------|------|
