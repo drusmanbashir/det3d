@@ -119,7 +119,7 @@ def run_case(tmp_path, code):
         folder = tmp_path / "datasets" / name
         folder.mkdir(parents=True)
         (folder / "labels.yaml").write_text(yaml.safe_dump({"labels": labels}))
-        datasets[name] = {"ds": name, "folder": str(folder), "alias": None, "organ": organ}
+        datasets.setdefault(organ, {})[name] = {"ds": name, "folder": str(folder), "alias": None}
     config = {"cold_storage_folder": str(store), "checkpoints_parent_folder": str(store / "checkpoints"),
               "cache_folder": str(tmp_path / "cache"), "rapid_access_folder": str(tmp_path / "rapid"),
               "configurations_folder": str(FRAN_ROOT / "configurations"), "training_num_workers": 2}
