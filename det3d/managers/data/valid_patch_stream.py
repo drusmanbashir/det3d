@@ -15,7 +15,7 @@ from fran.managers.data.valid_patch_stream import (
 from monai.data import PatchIterd
 from monai.data.box_utils import clip_boxes_to_image
 
-from det3d.managers.data.collate import as_box_tensor, as_label_tensor, attach_targets
+from det3d.managers.data.collate import as_box_tensor, as_label_tensor, attach_targets, batch_meta, unmeta
 
 
 def _patch_start_pos(patch_out):
@@ -42,11 +42,11 @@ def patch_stream_det_collated(batch, box_key="bbox", label_key="label", lm_key="
     original_spatial_shape = []
 
     for item in batch:
-        images.append(torch.as_tensor(item["image"]).contiguous())
+        images.append(unmeta(torch.as_tensor(item["image"]).contiguous()))
         if lm_key is not None:
-            lms.append(torch.as_tensor(item[lm_key]).contiguous())
-        boxes.append(as_box_tensor(item[box_key]))
-        labels.append(as_label_tensor(item[label_key]))
+            lms.append(unmeta(torch.as_tensor(item[lm_key]).contiguous()))
+        boxes.append(unmeta(as_box_tensor(item[box_key])))
+        labels.append(unmeta(as_label_tensor(item[label_key])))
         case_ids.append(item["case_id"])
         patch_coords.append(item["patch_coords"])
         start_pos.append(item["start_pos"])
@@ -67,6 +67,7 @@ def patch_stream_det_collated(batch, box_key="bbox", label_key="label", lm_key="
         "patches_in_case": patches_in_case,
         "original_spatial_shape": original_spatial_shape,
         "validation_impl": "patch_stream",
+        "meta": batch_meta(batch[0]["image"], batch[0]["image"].meta["filename_or_obj"]),
     }
     if lm_key is not None:
         out[lm_key] = lms

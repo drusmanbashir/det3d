@@ -41,7 +41,7 @@ def _case_ids_from_batch(batch):
         if isinstance(case_ids, (str, Path)):
             case_ids = [case_ids]
         return [str(c) for c in case_ids]
-    fns = batch["image"].meta["filename_or_obj"]
+    fns = batch["meta"]["filename_or_obj"]
     if isinstance(fns, (str, Path)):
         fns = [fns]
     out = []

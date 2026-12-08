@@ -208,7 +208,7 @@ def test_patch_stream_finalizes_each_crop(name):  #AI
     lm[0, 1:4, 1:15, 1:4] = 2
     boxes, rows = rows_for(lm, [2])
     item = {
-        "case_id": "case", "image": MetaTensor(lm.float()), "lm": MetaTensor(lm),
+        "case_id": "case", "image": MetaTensor(lm.float(), meta={"filename_or_obj": "case.nii.gz"}), "lm": MetaTensor(lm),
         "bbox": boxes, "label": torch.tensor([2]),
     }
     if name == "hull":

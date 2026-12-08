@@ -1,4 +1,4 @@
-from det3d.managers.data.collate import attach_targets
+from det3d.managers.data.collate import attach_targets, unmeta
 from det3d.transforms.box_tracker import CornerTracker, voxel_map
 from fran.transforms.spatialtransforms import IndependentRandAffined, RandMirrord, affine_draw_kwargs
 from monai.transforms.transform import MapTransform
@@ -250,6 +250,7 @@ class BatchItemCompose:
         passthrough_keys += tuple(k for k in ("hull_xyz", "inst", "inst_labels") if k in d)
         if "df" in d:
             passthrough_keys = (*passthrough_keys, "df")
+        affine = d["meta"]["affine"]
         for i in range(n):
             item = {self.image_key: d[self.image_key][i]}
             for key in passthrough_keys:
@@ -269,27 +270,30 @@ class BatchItemCompose:
                     t = item.get(key)
                     if torch.is_tensor(t):
                         item[key] = t.to(dev)
+            for key in (self.image_key, self.lm_key, "inst", self.mask_key):
+                if key in item and torch.is_tensor(item[key]):
+                    item[key] = MetaTensor(item[key], meta={"affine": affine})
             items.append(self.tfms(item))
-        d[self.image_key] = torch.stack([it[self.image_key] for it in items], 0)
-        d[self.box_key] = [it[self.box_key] for it in items]
-        d[self.label_key] = [it[self.label_key] for it in items]
+        d[self.image_key] = unmeta(torch.stack([it[self.image_key] for it in items], 0))
+        d[self.box_key] = unmeta([it[self.box_key] for it in items])
+        d[self.label_key] = unmeta([it[self.label_key] for it in items])
         if self.mask_key is not None and self.mask_key in items[0]:
-            d[self.mask_key] = torch.stack([it[self.mask_key] for it in items], 0)
+            d[self.mask_key] = unmeta(torch.stack([it[self.mask_key] for it in items], 0))
         lm_key = self.lm_key or "lm"
         if lm_key in items[0]:
-            d[lm_key] = torch.stack([it[lm_key] for it in items], 0)
+            d[lm_key] = unmeta(torch.stack([it[lm_key] for it in items], 0))
         for key in ("hull_xyz", "inst", "inst_labels"):
             d.pop(key, None)
         if "instances" in d:
             inst_in = d["instances"]
-            d["instances"] = [
+            d["instances"] = unmeta([
                 it["instances"]
                 if "instances" in it
                 else inst_in[i]
                 if isinstance(inst_in, list)
                 else inst_in
                 for i, it in enumerate(items)
-            ]
+            ])
         if "df" in items[0]:
             d["df"] = [it["df"] for it in items]
         if self.point_key in d:

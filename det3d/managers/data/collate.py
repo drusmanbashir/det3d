@@ -1,6 +1,24 @@
 import torch
 import torch.nn.functional as F
+from monai.data import MetaTensor
 from monai.transforms.utils import compute_divisible_spatial_size
+
+
+def unmeta(x):
+    """Plain torch tensors in place of MetaTensors, through lists."""
+    if isinstance(x, MetaTensor):
+        return x.as_tensor()
+    if isinstance(x, list):
+        return [unmeta(v) for v in x]
+    return x
+
+
+def batch_meta(first_image, filename_or_obj, with_affine=False):
+    """Metadata the MetaTensor batch used to carry; the affine is the first item's."""
+    meta = {"filename_or_obj": filename_or_obj}
+    if with_affine:
+        meta["affine"] = first_image.meta["affine"]
+    return meta
 
 
 def spatial_shape(t):
@@ -23,7 +41,7 @@ def adjust_boxes_for_pad(box, offsets):
     box = box.clone()
     box[:, :3] += off
     box[:, 3:6] += off
-    return box
+    return unmeta(box)
 
 
 def pad_image_to_shape(image, target_shape):
@@ -32,9 +50,9 @@ def pad_image_to_shape(image, target_shape):
     for current, target in zip(reversed(shape), reversed(target_shape)):
         pad.extend([0, max(target - current, 0)])
     if sum(pad) == 0:
-        return torch.as_tensor(image).contiguous()
+        return unmeta(torch.as_tensor(image).contiguous())
     out = F.pad(torch.as_tensor(image), pad, value=0)
-    return out.contiguous()
+    return unmeta(out.contiguous())
 
 
 def as_box_tensor(box):
@@ -78,21 +96,22 @@ def det_val_collate(batch, box_key="bbox", label_key="label", lm_key="lm"):
     lms = []
     dfs = []
     for item in batch:
-        images.append(torch.as_tensor(item["image"]).contiguous())
+        images.append(unmeta(torch.as_tensor(item["image"]).contiguous()))
         if box_key in item:
-            box = as_box_tensor(item[box_key])
+            box = unmeta(as_box_tensor(item[box_key]))
         else:
             box = torch.zeros((0, 6), dtype=torch.float32)
         boxes.append(box)
-        labels.append(as_label_tensor(item[label_key]))
+        labels.append(unmeta(as_label_tensor(item[label_key])))
         if lm_key in item:
-            lms.append(torch.as_tensor(item[lm_key]).contiguous())
+            lms.append(unmeta(torch.as_tensor(item[lm_key]).contiguous()))
         if "df" in item:
             dfs.append(item["df"])
     out = {
         "image": torch.stack(images, 0),
         box_key: boxes,
         label_key: labels,
+        "meta": batch_meta(batch[0]["image"], batch[0]["image"].meta["filename_or_obj"]),
     }
     if lms:
         out[lm_key] = lms
@@ -138,9 +157,9 @@ def obd_det_collate(
             box = torch.zeros((0, 6), dtype=torch.float32)
         images.append(image)
         boxes.append(box)
-        labels.append(as_label_tensor(item["label"]))
+        labels.append(unmeta(as_label_tensor(item["label"])))
         if point_key in item:
-            points.append(torch.as_tensor(item[point_key]).contiguous())
+            points.append(unmeta(torch.as_tensor(item[point_key]).contiguous()))
         if mask_key in item:
             masks.append(pad_image_to_shape(item[mask_key], target_shape))
         if lm_key in item:
@@ -153,6 +172,9 @@ def obd_det_collate(
         box_key: boxes,
         "label": labels,
         "spatial_size": target_shape,
+        "meta": batch_meta(
+            batch[0]["image"], batch[0]["image"].meta["filename_or_obj"], with_affine=True
+        ),
     }
     if points:
         out[point_key] = points
@@ -173,12 +195,12 @@ def _collate_tracker_inputs(items, pad_shape=None):  #AI
     out = {}
     for key in ("hull_xyz", "inst_labels"):
         if key in items[0]:
-            out[key] = [item[key] for item in items]
+            out[key] = unmeta([item[key] for item in items])
     if "inst" in items[0]:
         maps = [item["inst"] for item in items]
         if pad_shape is not None:
             maps = [pad_image_to_shape(inst, pad_shape) for inst in maps]
-        out["inst"] = torch.stack(maps, 0)
+        out["inst"] = unmeta(torch.stack(maps, 0))
     return out
 
 
@@ -205,7 +227,6 @@ def lbd_det_collate_train(batch):
     points = []
     instances = []
     fns_imgs = []
-    fns_lms = []
     dfs = []
 
     for itemlist in batch:
@@ -213,22 +234,18 @@ def lbd_det_collate_train(batch):
             imgs.append(item["image"])
             fns_imgs.append(item["image"].meta["filename_or_obj"])
             lms.append(item["lm"])
-            classes.append(item["label"])
-            boxes.append(item["bbox"])
-            instances.append(item["instances"])
+            classes.append(unmeta(item["label"]))
+            boxes.append(unmeta(item["bbox"]))
+            instances.append(unmeta(item["instances"]))
             if "points" in item:
-                points.append(item["points"])
-            fns_lms.append(item["lm"].meta["filename_or_obj"])
+                points.append(unmeta(item["points"]))
             if "df" in item:
                 dfs.append(item["df"])
 
-    images_out = torch.stack(imgs, 0)
-    lms_out = torch.stack(lms, 0)
+    images_out = unmeta(torch.stack(imgs, 0))
+    lms_out = unmeta(torch.stack(lms, 0))
     if len(imgs) == 1:
         fns_imgs = fns_imgs[0]
-        fns_lms = fns_lms[0]
-    images_out.meta["filename_or_obj"] = fns_imgs
-    lms_out.meta["filename_or_obj"] = fns_lms
 
     dici = {
         "image": images_out,
@@ -236,6 +253,7 @@ def lbd_det_collate_train(batch):
         "label": classes,
         "lm": lms_out,
         "instances": instances,
+        "meta": batch_meta(imgs[0], fns_imgs, with_affine=True),
     }
     if points:
         dici["points"] = points
@@ -252,7 +270,6 @@ def lbd_det_collate_val(batch):
     lms = []
     boxes = []
     fns_imgs = []
-    fns_lms = []
 
     classes = []
     instances = []
@@ -261,20 +278,16 @@ def lbd_det_collate_val(batch):
         imgs.append(item["image"])
         fns_imgs.append(item["image"].meta["filename_or_obj"])
         lms.append(item["lm"])
-        boxes.append(item["bbox"])
-        classes.append(item["label"])
-        instances.append(item["instances"])
-        fns_lms.append(item["lm"].meta["filename_or_obj"])
+        boxes.append(unmeta(item["bbox"]))
+        classes.append(unmeta(item["label"]))
+        instances.append(unmeta(item["instances"]))
         if "df" in item:
             dfs.append(item["df"])
 
-    images_out = torch.stack(imgs, 0)
-    lms_out = torch.stack(lms, 0)
+    images_out = unmeta(torch.stack(imgs, 0))
+    lms_out = unmeta(torch.stack(lms, 0))
     if len(batch) == 1:
         fns_imgs = fns_imgs[0]
-        fns_lms = fns_lms[0]
-    images_out.meta["filename_or_obj"] = fns_imgs
-    lms_out.meta["filename_or_obj"] = fns_lms
 
     dici = {
         "image": images_out,
@@ -282,6 +295,7 @@ def lbd_det_collate_val(batch):
         "label": classes,
         "lm": lms_out,
         "instances": instances,
+        "meta": batch_meta(imgs[0], fns_imgs),
     }
     if dfs:
         dici["df"] = dfs
