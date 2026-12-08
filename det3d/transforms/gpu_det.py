@@ -314,6 +314,7 @@ def build_train_gpu_tail_compose(
     spatial_prob=1.0,
     tracker=None,
     inst_key=None,
+    resample_to_patch=False,
 ):
     p = float(spatial_prob)
     spatial_keys = [image_key]
@@ -337,6 +338,8 @@ def build_train_gpu_tail_compose(
                 mode=affine_mode,
                 **affine_draw_kwargs(affine3d, p),
                 tracker=tracker,
+                # onto the patch grid when the prezoom crop covers it, as the CPU chain does (det3d/managers/data/main.py)
+                spatial_size=tuple(int(v) for v in patch_size) if resample_to_patch else None,
             ),
             ResizeWithPadOrCropBoxSyncd(
                 keys=spatial_keys,
