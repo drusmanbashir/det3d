@@ -25,7 +25,6 @@ from det3d.managers.data.main import (
 )
 from det3d.managers.data.dual import DataManagerDualDet
 from det3d.transforms.gpu_det import BatchItemCompose, ResizeWithPadOrCropBoxSyncd
-from fran.utils.folder_names import FolderNames
 from monai.apps.detection.transforms.dictionary import ClipBoxToImaged
 from monai.transforms import Compose
 from utilz.cprint import cprint
@@ -66,6 +65,14 @@ def build_train_gpu_tail_compose_no_spatial(
     )
 
 
+
+def _pop_tfm_keys(kwargs):
+    """Debug transform keys replace the manager's keys; returns them (None when not given)."""
+    tfm_keys = kwargs.pop("tfm_keys", None)
+    if tfm_keys is not None:
+        kwargs["keys"] = tfm_keys
+    return tfm_keys
+
 class DataManagerDetBTfmsTfmDebug(DataManagerDetBTfms):
     def install_gpu_tail(self):
         self.install_gpu_tail_no_spatial()
@@ -99,19 +106,14 @@ class DataManagerDetBTfmsTfmDebug(DataManagerDetBTfms):
 
 class DataManagerDetSourceBTfmsTfmDebug(DataManagerDetSourceBTfms, DataManagerDetBTfmsTfmDebug):
     def __init__(self, project, configs: dict, batch_size=DATA_MANAGER_BATCH_SIZE, cache_rate=0.0, **kwargs):
-        tfm_keys = kwargs.pop("tfm_keys", None)
-        if tfm_keys is not None:
-            kwargs["keys"] = tfm_keys
+        tfm_keys = _pop_tfm_keys(kwargs)
         super().__init__(project, configs, batch_size, cache_rate, **kwargs)
-        if tfm_keys is not None:
-            self.keys = tfm_keys
+        self.keys = tfm_keys if tfm_keys is not None else self.keys
 
 
 class DataManagerDetLBDBTfmsTfmDebug(DataManagerDetLBD, DataManagerDetSourceBTfmsTfmDebug):
     def __init__(self, project, configs: dict, batch_size=DATA_MANAGER_BATCH_SIZE, cache_rate=0.0, **kwargs):
-        tfm_keys = kwargs.pop("tfm_keys", None)
-        if tfm_keys is not None:
-            kwargs["keys"] = tfm_keys
+        tfm_keys = _pop_tfm_keys(kwargs)
         super().__init__(project, configs, batch_size, cache_rate, **kwargs)
         self.keys = tfm_keys if tfm_keys is not None else self.keys
 
@@ -130,19 +132,14 @@ class DataManagerDetPatchBTfmsTfmDebug(DataManagerDetPatch, DataManagerDetBTfmsT
 
 class DataManagerDetSourceTfmDebug(DataManagerDetSource):
     def __init__(self, project, configs: dict, batch_size=DATA_MANAGER_BATCH_SIZE, cache_rate=0.0, **kwargs):
-        tfm_keys = kwargs.pop("tfm_keys", None)
-        if tfm_keys is not None:
-            kwargs["keys"] = tfm_keys
+        tfm_keys = _pop_tfm_keys(kwargs)
         super().__init__(project, configs, batch_size, cache_rate, **kwargs)
-        if tfm_keys is not None:
-            self.keys = tfm_keys
+        self.keys = tfm_keys if tfm_keys is not None else self.keys
 
 
 class DataManagerDetLBDTfmDebug(DataManagerDetLBD, DataManagerDetSourceTfmDebug):
     def __init__(self, project, configs: dict, batch_size=DATA_MANAGER_BATCH_SIZE, cache_rate=0.0, **kwargs):
-        tfm_keys = kwargs.pop("tfm_keys", None)
-        if tfm_keys is not None:
-            kwargs["keys"] = tfm_keys
+        tfm_keys = _pop_tfm_keys(kwargs)
         super().__init__(project, configs, batch_size, cache_rate, **kwargs)
         self.keys = tfm_keys if tfm_keys is not None else self.keys
 
@@ -209,47 +206,10 @@ class DataManagerDualDetTfmDebug(DataManagerDualDet):
             batch_tfms=batch_tfms,
         )
 
-    def _manager_kwargs(self) -> dict:
-        return dict(tfm_keys=self.debug_tfm_keys)
-
-    def _build_managers(self):
-        cls_tr, cls_val = self.infer_manager_classes(self.configs)
-        cls_tr = self.manager_class_train or cls_tr
-        cls_val = self.manager_class_valid or cls_val
-        self._assert_det_manager_class(cls_tr)
-        self._assert_det_manager_class(cls_val)
-        extra = self._manager_kwargs()
-        lbd_folder = FolderNames(self.project, self.configs["plan_train"]).lbd_folder
-        cprint(f"train manager class: {cls_tr.__name__}", color="cyan")
-        cprint(f"valid manager class: {cls_val.__name__}", color="cyan")
-        cprint(f"tfm_debug keys: {self.debug_tfm_keys}", color="yellow")
-        self.train_manager = cls_tr(
-            project=self.project,
-            configs=self.configs,
-            batch_size=self.batch_size,
-            cache_rate=self.cache_rate,
-            split="train",
-            device=self.device,
-            ds_type=self.ds_type,
-            keys=self.keys_tr,
-            data_folder=lbd_folder,
-            debug=self.debug,
-            **extra,
-        )
-        self.valid_manager = cls_val(
-            project=self.project,
-            configs=self.configs,
-            batch_size=self.batch_size,
-            cache_rate=self.cache_rate,
-            split="train",
-            device=self.device,
-            ds_type=self.ds_type,
-            keys=self.keys_tr,
-            data_folder=lbd_folder,
-            val_sampling=self.val_sampling,
-            debug=self.debug,
-            **extra,
-        )
+    def _manager_kwargs(self, role):
+        """Both managers read the train cases with the train keys, plus the debug transform keys."""
+        return dict(split="train", keys=self.keys_tr, tfm_keys=self.debug_tfm_keys,
+                    **({"val_sampling": self.val_sampling} if role == "valid" else {}))
 
     def prepare_data(self):
         self._build_managers()
@@ -292,14 +252,3 @@ class DataManagerDualDetBTfmsTfmDebug(DataManagerDualDetTfmDebug, DataManagerDua
         "lbd": DataManagerDetLBDBTfmsTfmDebug,
         "rbd": DataManagerDetRBDBTfmsTfmDebug,
     }
-
-    def infer_manager_classes(self, configs):
-        train_mode = configs["plan_train"]["mode"]
-        valid_mode = configs["plan_valid"]["mode"]
-        mode_to_class = dict(self._DET_MANAGER_CLASSES)
-        for mode in (train_mode, valid_mode):
-            if mode not in mode_to_class:
-                raise ValueError(
-                    f"Unrecognized mode: {mode}. Must be one of {list(mode_to_class.keys())}"
-                )
-        return mode_to_class[train_mode], mode_to_class[valid_mode]

@@ -123,49 +123,28 @@ class DataManagerDetPatchBTfms(DataManagerDetPatch, DataManagerDetBTfms):
     pass
 
 
+_BTFMS_MANAGER_CLASSES = {
+    "source": DataManagerDetSourceBTfms,
+    "whole": DataManagerDetWholeBTfms,
+    "pbd": DataManagerDetPatchBTfms,
+    "sourcepbd": DataManagerDetPatchBTfms,
+    "lbd": DataManagerDetLBDBTfms,
+    "rbd": DataManagerDetRBDBTfms,
+}
+
+
 class DataManagerDualDetBTfms(DataManagerDualDet, DataManagerDualBTfms):
+    _DET_MANAGER_CLASSES = _BTFMS_MANAGER_CLASSES
+
     def on_after_batch_transfer(self, batch, dataloader_idx):
         if not isinstance(batch, dict) or "image" not in batch:
             return batch
         return super().on_after_batch_transfer(batch, dataloader_idx)
 
-    def infer_manager_classes(self, configs):
-        train_mode = configs["plan_train"]["mode"]
-        valid_mode = configs["plan_valid"]["mode"]
-        mode_to_class = {
-            "source": DataManagerDetSourceBTfms,
-            "whole": DataManagerDetWholeBTfms,
-            "pbd": DataManagerDetPatchBTfms,
-            "sourcepbd": DataManagerDetPatchBTfms,
-            "lbd": DataManagerDetLBDBTfms,
-            "rbd": DataManagerDetRBDBTfms,
-        }
-        for mode in (train_mode, valid_mode):
-            if mode not in mode_to_class:
-                raise ValueError(
-                    f"Unrecognized mode: {mode}. Must be one of {list(mode_to_class.keys())}"
-                )
-        return mode_to_class[train_mode], mode_to_class[valid_mode]
-
 
 class DataManagerMultiDetBTfms(DataManagerMulti):
-    def infer_manager_classes(self, configs):
-        train_mode = configs["plan_train"]["mode"]
-        valid_mode = configs["plan_valid"]["mode"]
-        mode_to_class = {
-            "source": DataManagerDetSourceBTfms,
-            "whole": DataManagerDetWholeBTfms,
-            "pbd": DataManagerDetPatchBTfms,
-            "sourcepbd": DataManagerDetPatchBTfms,
-            "lbd": DataManagerDetLBDBTfms,
-            "rbd": DataManagerDetRBDBTfms,
-        }
-        for mode in (train_mode, valid_mode):
-            if mode not in mode_to_class:
-                raise ValueError(
-                    f"Unrecognized mode: {mode}. Must be one of {list(mode_to_class.keys())}"
-                )
-        return mode_to_class[train_mode], mode_to_class[valid_mode]
+    _DET_MANAGER_CLASSES = _BTFMS_MANAGER_CLASSES
+    infer_manager_classes = DataManagerDualDet.infer_manager_classes
 
 
 # %%

@@ -52,31 +52,18 @@ class DataManagerDualDet(DataManagerDual):
 
         cprint(f"train manager class: {cls_tr.__name__}", color="cyan")
         cprint(f"valid manager class: {cls_val.__name__}", color="cyan")
-        self.train_manager = cls_tr(
-            project=self.project,
-            configs=self.configs,
-            batch_size=self.batch_size,
-            cache_rate=self.cache_rate,
-            split="train",
-            device=self.device,
-            ds_type=self.ds_type,
-            keys=self.keys_tr,
-            data_folder=lbd_folder,
-            debug=self.debug,
+        common = dict(
+            project=self.project, configs=self.configs, batch_size=self.batch_size, cache_rate=self.cache_rate,
+            device=self.device, ds_type=self.ds_type, data_folder=lbd_folder, debug=self.debug,
         )
-        self.valid_manager = cls_val(
-            project=self.project,
-            configs=self.configs,
-            batch_size=self.batch_size,
-            cache_rate=self.cache_rate,
-            split="valid",
-            device=self.device,
-            ds_type=self.ds_type,
-            keys=self.keys_val,
-            data_folder=lbd_folder,
-            val_sampling=self.val_sampling,
-            debug=self.debug,
-        )
+        self.train_manager = cls_tr(**common, **self._manager_kwargs("train"))
+        self.valid_manager = cls_val(**common, **self._manager_kwargs("valid"))
+
+    def _manager_kwargs(self, role):
+        """Per-role manager arguments; the transform-debug orchestrators override this."""
+        if role == "train":
+            return dict(split="train", keys=self.keys_tr)
+        return dict(split="valid", keys=self.keys_val, val_sampling=self.val_sampling)
 
     def __repr__(self):
         return (
