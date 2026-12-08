@@ -91,6 +91,7 @@ class FoldLesionDataset(Dataset):
 
 
 class DataManagerDet(DataManager):
+    pipeline = "det"
     data_keys = ("image",)
     spatial_aug_keys = ("image",)
     image_key = "image"
