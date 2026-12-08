@@ -45,9 +45,6 @@ class DataManagerDetBTfms(DataManagerDet):
                 intensity_tfms=self.transforms_dict["IntensityTfms"],
                 affine3d=self.configs["affine3d"],
                 patch_size=self.plan["patch_size"],
-                # source crops arrive at the prezoom size; resample onto the patch grid when it covers the patch (as the CPU chain)
-                resample_to_patch=isinstance(self, DataManagerDetSource)
-                and all(src >= out for src, out in zip(self._patch_size_prezoom(), self._patch_size())),
                 mirror=self.transforms_dict["Mir"],
                 tracker=self.box_tracker,
                 inst_key="inst" if self.box_tracker_name == "remeasure" else None,

@@ -210,12 +210,6 @@ class DataManagerDet(DataManager):
     def _patch_size(self):
         return tuple(int(v) for v in self.plan["patch_size"])
 
-    def _patch_size_prezoom(self):
-        """nnDetection's generator patch for the affine3d rotation and scale ranges; it orders axes z,y,x."""
-        affine3d = self.configs["affine3d"]
-        return tuple(int(v) for v in get_patch_size(
-            self._patch_size()[::-1], *affine3d["rotate_range"][::-1], affine3d["scale_range"])[::-1])
-
     def uses_lm_seg(self):
         from det3d.architectures.create_detector import arch_from_conf
 
@@ -525,7 +519,9 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
         plan = self.plan
         patch_size = self._patch_size()
         affine3d = self.configs["affine3d"]
-        patch_size_prezoom = self._patch_size_prezoom()
+        # nnDetection's generator patch for these rotation and scale ranges; it orders axes z,y,x.
+        patch_size_prezoom = tuple(int(v) for v in get_patch_size(
+            patch_size[::-1], *affine3d["rotate_range"][::-1], affine3d["scale_range"])[::-1])
         manifest = load_json(self.data_folder / "manifest.json")
         if list(patch_size) not in manifest["extended_bboxes_patch_sizes"]:
             raise ValueError(f"{patch_size} missing from extended_bboxes_patch_sizes in {self.data_folder}")
