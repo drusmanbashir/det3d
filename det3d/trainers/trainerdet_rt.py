@@ -126,7 +126,6 @@ if __name__ == "__main__":
         cbs=cbs,
         debug=debug_,
         batch_size=bs,
-        batch_tfms=batch_tfms,
         devices=[device_id],
         epochs=epochs,
         profiler=profiler,

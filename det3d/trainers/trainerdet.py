@@ -103,7 +103,6 @@ class TrainerDet(Trainer):
         debug_tfm_keys: str | None = None,
         val_every_n_epochs: int = 5,
         batchsize_finder=False,
-        batch_tfms: bool | None = None,
         snapshot_freq: int = 1000,
         **kwargs,
     ):
@@ -113,14 +112,13 @@ class TrainerDet(Trainer):
         finder only runs in run-through trainers. ``epochs`` None reads
         ``plans.epochs`` (``auto``: nnDetection v001). Early stopping follows
         ``model_params.early_stopping_patience`` (``auto``: none) unless a patience is passed.
-        ``batch_tfms`` None takes this GPU's profile placement (``fran.configs.defaults.resolve_loader``).
+        Augmentation placement comes from this GPU's profile (``fran.configs.defaults.resolve_loader``).
         The remaining arguments and their defaults are inherited from ``Trainer.setup``.
         """
         self.debug_tfm_keys = debug_tfm_keys
         super().setup(
             val_every_n_epochs=int(val_every_n_epochs),
             batchsize_finder=batchsize_finder and self.run_through,
-            batch_tfms=batch_tfms,
             case_id_recorder_freq=snapshot_freq,
             **kwargs,
         )
@@ -326,7 +324,6 @@ if __name__ == "__main__":
 # %%
     Tm.setup(
         devices=[device_id],
-        batch_tfms=False,
         val_every_n_epochs=2,
         wandb_grid_epoch_freq=20,
     )

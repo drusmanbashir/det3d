@@ -95,7 +95,6 @@ if __name__ == "__main__":
     Tm.setup(
         compiled=compiled,
         train_indices=train_indices,
-        batch_tfms=batch_tfms,
         cbs=cbs,
         debug=debug_,
         batch_size=bs,
