@@ -13,7 +13,7 @@ Validation (every 2 epochs) takes about 45 s once fixed.
 
 ## Causes and fixes
 
-1. **Data starvation.** `DataManagerDet._num_workers` used `min(4, max(2, bs // 8))`, which gives 2 workers at batch 4. Each step waited 0.63 s for data. Training workers now come from `training_num_workers` in each host's `$FRAN_CONF/config.yaml` (8 on Sinclair, 12 on andrena). 8 workers and 12 workers measured the same (0.585 s/step), with 0.01 s of data wait.
+1. **Data starvation.** `DataManagerDet._num_workers` used `min(4, max(2, bs // 8))`, which gives 2 workers at batch 4. Each step waited 0.63 s for data. Training workers now come from the GPU's entry in `fran/configs/gpu_profiles.yaml` (`fran.configs.defaults.resolve_loader`). 8 workers and 12 workers measured the same (0.585 s/step), with 0.01 s of data wait.
 2. **cuDNN fallback after validation.** `RetinaUNetManager.validation_step` stashed every validation batch, GPU tensors included, in `_nndet_wandb_grid_val_batches`. Nothing cleared the list until the next validation started. With that memory held, cuDNN could not get workspace for the training convolutions. It switched to direct kernels and kept them for the rest of the run. `wgrad2d_grouped_direct_kernel` alone took about 1,040 ms per step. Training ran 3× slower from the first validation onward, and allocator retries rose from 2 to 57.
    - The stash is gone. Steps put predictions on `batch["pred"]` (fran's pattern), and the grid copies one 2D slice per drawn case, on grid epochs only.
 
@@ -56,7 +56,7 @@ No single fix remains that is both cheap and large. The next levers are a larger
 
 ## Per-GPU settings
 
-The 5090 is about twice as fast as the 3090 per sample (batch 2: 0.32 s/step on the 5090, 0.63 s/step on the 3090), but both use the same settings. 8 workers feed both: the 5090 consumes about 6.8 samples/s and the 3090 about 3.3. The worker count is set per host in `$FRAN_CONF` (`training_num_workers`), because host RAM, not the GPU, limits it: 46 workers at batch 4 used about 65% of 121 GB and systemd-oomd killed the run. Patch and batch size already follow the planning card through BoxC002.
+The 5090 is about twice as fast as the 3090 per sample (batch 2: 0.32 s/step on the 5090, 0.63 s/step on the 3090), but both use the same settings. 8 workers feed both: the 5090 consumes about 6.8 samples/s and the 3090 about 3.3. Host RAM, not only the GPU, limits the worker count: 46 workers at batch 4 used about 65% of 121 GB and systemd-oomd killed the run. Patch and batch size already follow the planning card through BoxC002.
 
 ## Harness
 

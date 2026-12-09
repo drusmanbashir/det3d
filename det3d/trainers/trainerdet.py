@@ -37,6 +37,7 @@ class TrainerDet(Trainer):
     to the label-bounded pipeline before DM setup.
     """
 
+    pipeline = "det"
     case_id_recorder_cls = None
     monitor_metric_name = "val0_metric"
     monitor_mode = "max"
@@ -102,7 +103,7 @@ class TrainerDet(Trainer):
         debug_tfm_keys: str | None = None,
         val_every_n_epochs: int = 5,
         batchsize_finder=False,
-        batch_tfms: bool = True,
+        batch_tfms: bool | None = None,
         snapshot_freq: int = 1000,
         **kwargs,
     ):
@@ -112,6 +113,7 @@ class TrainerDet(Trainer):
         finder only runs in run-through trainers. ``epochs`` None reads
         ``plans.epochs`` (``auto``: nnDetection v001). Early stopping follows
         ``model_params.early_stopping_patience`` (``auto``: none) unless a patience is passed.
+        ``batch_tfms`` None takes this GPU's profile placement (``fran.configs.defaults.resolve_loader``).
         The remaining arguments and their defaults are inherited from ``Trainer.setup``.
         """
         self.debug_tfm_keys = debug_tfm_keys

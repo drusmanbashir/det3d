@@ -23,6 +23,7 @@ from fran.transforms.spatialtransforms import affine_draw_kwargs
 from det3d.transforms.gpu_det import IndependentRandAffinedBox, RandMirrorBoxSyncd, ResizeWithPadOrCropBoxSyncd
 from det3d.utils.bbox_sidecar import bbox_sidecar_path, load_detection_sidecar, valid_detection_box
 from fran.utils.bbox_sidecar import extended_bbox_df_column, nbrhood_df_to_detection_records
+from fran.configs.defaults import prezoom_size
 from fran.configs.parser import ConfigMaker
 from fran.configs.helpers import is_excel_None
 from fran.managers.data.main import (
@@ -49,7 +50,6 @@ from monai.transforms import (
 from fran.utils.folder_names import FolderNames
 from utilz.stringz import info_from_filename
 from utilz.fileio import load_json
-from nndet.io.augmentation.base import get_patch_size
 from det3d.managers.data.transforms import (
     LoadHDF5DetShardExtendedBBoxd,
     RandCropDetSlotd,
@@ -91,7 +91,6 @@ class FoldLesionDataset(Dataset):
 
 
 class DataManagerDet(DataManager):
-    pipeline = "det"
     data_keys = ("image",)
     spatial_aug_keys = ("image",)
     image_key = "image"
@@ -248,9 +247,11 @@ class DataManagerDet(DataManager):
     def _num_workers(self):
         if self.debug:
             return 0, False
-        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-        if soft_limit < _FIXED["DET_MIN_OPEN_FILES_FOR_WORKERS"]:
+        soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard_limit < _FIXED["DET_MIN_OPEN_FILES_FOR_WORKERS"]:
             return 0, False
+        if soft_limit < hard_limit:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (hard_limit, hard_limit))
         if self.is_train_all_split():
             return super()._num_workers()
         available_cpus = len(os.sched_getaffinity(0)) - _FIXED["DET_VALID_RESERVED_CPUS"]
@@ -519,9 +520,7 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
         plan = self.plan
         patch_size = self._patch_size()
         affine3d = self.configs["affine3d"]
-        # nnDetection's generator patch for these rotation and scale ranges; it orders axes z,y,x.
-        patch_size_prezoom = tuple(int(v) for v in get_patch_size(
-            patch_size[::-1], *affine3d["rotate_range"][::-1], affine3d["scale_range"])[::-1])
+        patch_size_prezoom = prezoom_size(patch_size, affine3d)
         manifest = load_json(self.data_folder / "manifest.json")
         if list(patch_size) not in manifest["extended_bboxes_patch_sizes"]:
             raise ValueError(f"{patch_size} missing from extended_bboxes_patch_sizes in {self.data_folder}")
