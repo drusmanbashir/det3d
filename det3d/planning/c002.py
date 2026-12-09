@@ -96,7 +96,7 @@ class LBDBoxC002(BoxC002):
         target_mem = self.estimator.target_mem
         cprint(
             f"BoxC002 planning on GPU {index} ({device.name}) with {free_mb} MB free "
-            f"of {total // BYTES_PER_MB} MB; budget {target_mem / BYTES_PER_MB:g} MB (free memory minus {plan_gpu_buffer_mb()} MB buffer)",
+            f"of {total // BYTES_PER_MB} MB; budget {target_mem / BYTES_PER_MB:g} MB (total memory minus {plan_gpu_buffer_mb()} MB reserve)",
             bold=True,
         )
         sys.stdout.flush()
