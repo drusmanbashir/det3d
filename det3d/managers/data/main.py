@@ -250,7 +250,7 @@ class DataManagerDet(DataManager):
         soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
         if hard_limit < _FIXED["DET_MIN_OPEN_FILES_FOR_WORKERS"]:
             return 0, False
-        if soft_limit < hard_limit:
+        if soft_limit < _FIXED["DET_MIN_OPEN_FILES_FOR_WORKERS"]:
             resource.setrlimit(resource.RLIMIT_NOFILE, (hard_limit, hard_limit))
         if self.is_train_all_split():
             return super()._num_workers()
