@@ -14,6 +14,7 @@ from torch.utils.data import DataLoader
 from det3d.managers.det_schedule import DetectionTail
 from det3d.trainers.trainerdet import TrainerDet
 from fran.callback.modelcheckpoint import LastCheckpoint
+from fran.callback.throughput import ThroughputMonitor
 
 EPOCHS = 5
 
@@ -50,10 +51,11 @@ def det_callbacks(fraction):
     owner.max_epochs = EPOCHS
     owner.run_through = False
     owner.val_every_n_epochs = 1
+    owner.loader = None  # set by setup; ThroughputMonitor is dropped below
     cbs, _, _ = owner.init_cbs(cbs=[], wandb=False, batchsize_finder=False, profiler=False, tags=None,
                                description=None, early_stopping=False, early_stopping_patience=1,
                                wandb_grid_epoch_freq=1)
-    return [cb for cb in cbs if not isinstance(cb, LearningRateMonitor)]  # needs a logger
+    return [cb for cb in cbs if not isinstance(cb, (LearningRateMonitor, ThroughputMonitor))]  # need a logger / full configs
 
 
 @pytest.mark.parametrize("fraction", [0, .4])
