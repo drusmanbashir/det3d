@@ -306,274 +306,61 @@ class DetSegBBoxCascadeInferer(DetBBoxCascadeInferer):
 
 
 if __name__ == "__main__":
-    from pathlib import Path
+#SECTION:-------------------- --------------------------------------------------------------------------------------
+# %%
+    from pprint import pprint
 
     import SimpleITK as sitk
     import torch
-    from fran.inference import helpers
-    from fran.inference.cascade import img_bbox_collated
-    from fran.inference.common_vars import *
-    from label_analysis.geometry_pt import LabelMapGeometryPT
-    from utilz.helpers import pp
-    from utilz.imageviewers import ImageBBoxViewer, ImageMaskViewer
 
     from det3d.inference.visualize import sidecar_pred_boxes
-
-    devices = [0]
-    safe_mode = True
-    patch_overlap = 0.5
-    overwrite = True
-    debug_ = False
-    chunksize = 1
-
-# %%
-# %%
-#SECTION:-------------------- setup--------------------------------------------------------------------------------------
-    run_p = "LIDC-PANGS"
-    localiser = helpers.resolve_localiser("lung", "NVSEG-CT")  # NVSEG lung IDs from label_analysis.anatomy
-    run_w = localiser.run
-    localiser_labels = localiser.labels
-    project_title = "lidc"
-
-    lidc_lm = Path("/media/UB/datasets/lidc/lms")  # section 6 only; litq below has no GT
-    litq_fldr = Path("/s/xnat_shadow/litq/images_unsegmented")  # no lms in xnat_shadow for these
-    imgs = sorted(litq_fldr.glob("*CAP*.nii.gz"))[:5]  # CAP scans: chest in field for the lung localiser
-    case_id = imgs[0].name.replace(".nii.gz", "")
-    # output = Path("/s/agent_rw/tmp/runs") / f"{run_w}_{run_p}_litq_nndet"
-    output = None
-    print(run_w, localiser_labels, [p.name for p in imgs])
-
-
-# %%
-# SECTION:-------------------- LIDC cascade — 1 inferer -----------------------------------------------------------------
-
-    En = DetSegBBoxCascadeInferer(
-        run_w=run_w,
-        run_p=run_p,
-        output=output,
-        project_title=project_title,
-        devices=devices,
-        localiser_labels=localiser_labels,
-        safe_mode=safe_mode,
-        patch_overlap=patch_overlap,
-        save=True,
-        save_localiser=True,
-        debug=debug_,
-        mirror_axes=(),
-    )
-    print("nnDetection box merge:", En.use_nn_inference, "mirror axes:", En.mirror_axes)
-    print("patch postproc", En.P.keys_postproc)
-    En.create_and_set_postprocess_transforms()
-    print("cascade postproc", En.postprocess_tfms_keys)  # safe_mode chain, not keys_postproc
-
-# %%
-    preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite, localiser_overwrite=False)
-# %%
     from det3d.utils.bbox_sidecar import SidecarBoxFilter
-    # En.run already merged boxes with the fitted cascade plan (NMS, small-box removal, score floor, per-image cap).
-    # The sweep maximises mAP@MaxDet100, so its floor stays 0.0 and up to 100 weak boxes survive: the sidecar holds
-    # them all. The operating cut is SaveDetOutputd.score_min, the one the .mrk.json already uses.
-    plan_path, plan = En.P.matching_merge_plan(En.P.source_checkpoint, "cascade", En.P.tile_settings,
-                                               En.P.checkpoint_sha256)
-    print(plan_path.name, plan["parameters"])
-    sidecar_paths = [pred.with_name(pred.name.removesuffix(".nii.gz") + ".json") for pred in preds]
-    box_filter = SidecarBoxFilter(score_min=En.postprocess_transforms_dict["Sav"].score_min)
-    filtered_sidecars = [box_filter.filter_file(path) for path in sidecar_paths]
-    for path, sidecar in zip(sidecar_paths, filtered_sidecars):
-        n_plan = len(json.loads(path.read_text())["predictions"])
-        scores = [det["score"] for det in sidecar["predictions"]]
-        print(path.name, f"plan {n_plan}/{plan['parameters']['model_detections_per_image']} boxes,",
-              f"kept {len(scores)} >= {box_filter.score_min}", f"scores {min(scores):.4f}–{max(scores):.4f}" if scores else "")
+
+    ct = Path("/s/xnat_shadow/misc/images/misc_00001a.nii.gz")
 
 # %%
-    sidecar = filtered_sidecars[0]
-    img = sitk.GetArrayFromImage(sitk.ReadImage(str(imgs[0]))).transpose(2, 1, 0)
-    img_pt = torch.from_numpy(img)
-    pred_pt = torch.from_numpy(sitk.GetArrayFromImage(sitk.ReadImage(str(preds[0]))).transpose(2, 1, 0))
-    boxes_pt = torch.from_numpy(sidecar_pred_boxes(sidecar))
-# %%
-    ImageMaskBboxViewer(img_pt, pred_pt, boxes_pt)
-# %%
-# SECTION:-------------------- LIDC cascade — 2 localiser bboxes --------------------------------------------------------
-    imgs_sublist = imgs[:1]
-    En.create_and_set_postprocess_transforms()
-    data = En.load_images(imgs_sublist)
-    image_paths = helpers.image_paths_from_data(data)
-    En.bboxes = En.extract_fg_bboxes(
-        data,
-        overwrite=En.localiser_overwrite,
+    localiser = helpers.resolve_localiser("lung", "NVSEG-CT")
+    En = DetSegBBoxCascadeInferer(
+        run_w=localiser.run, localiser_labels=localiser.labels, run_p="LIDC-PANGS",
+        project_title="lidc", devices=[0], safe_mode=True, patch_overlap=0.5,
+        mirror_axes=(), use_nn_inference=True, save=True,
     )
-    pp(En.bboxes[0])
-    data = En.load_images(image_paths)
-    data = En.apply_bboxes(data, En.bboxes)
-
-    full_metas = [dat["full_meta"] for dat in data]
-    pred_patches = En.patch_prediction(data)
-    pred_patches = En.decollate_patches(pred_patches, En.bboxes, full_metas)
-    pred_patches[0].keys()
-    pred = pred_patches[0][run_p]  # DetSegBBoxCascadeInferer.decollate_case keys the seg by run_p
-    bbo = pred_patches[0]["pred_box"]
-    scores = pred_patches[0]["pred_score"]
-    _,idx = torch.sort(scores, descending=True)
-    bbo_sorted = bbo[idx]
-    bbo2 = bbo_sorted[:50]
-    
-    img = data[0]["image"].detach().cpu()
-    ImageMaskBboxViewer(img, pred[0], bbo2)
-    torch.save(pred_patches[0], output / f"{case_id}_pred_patches.pt")
-
-
-    
-# %%
-
-    dici = pred_patches[0]
-# %%
-    En.keys_postproc
-    'SqL,MR,W,F,R,Off,BoxR,S'
-    tfms = En.postprocess_transforms_dict
-# %%
-    S = tfms["SqL"]
-    dici = S(dici)
-
-    M = tfms["MR"]
-    dici = M(dici)
-
-    W = tfms["W"]
-    dici = W(dici)
-    dici["pred"].shape
-
-    F = tfms["F"]
-    dici = F(dici)
-    dici['pred'].shape
-    b1 = dici["bounding_box"]
-    bbo = dici["pred_box"][0]
-
-    R = tfms["R"]
-    dici = R(dici)
-
-    O = tfms["Off"]
-    dici = O(dici)
-
-    B = tfms["BoxR"]
-    dici = B(dici)
-    bbo2 = dici["pred_box"][0]
-    ImageMaskBboxViewer(dici["pred"][0], dici["pred"][0], bbo2)
-    pred = dici["pred"][0]
-
-    S2 = tfms["Sav"]
-    dici = S2(dici)
-# %%
-# %%
-#SECTION:-------------------- postprocess end --------------------------------------------------------------------------------------  # T:block_meta_end|CascadeInferer.postprocess
-    # end PythonMethodScratch  # T:block_end|CascadeInferer.postprocess
-# %%
-# SECTION:-------------------- LIDC cascade — 3 crop + patch (patch post only) -------------------------------------------
-    image_paths = helpers.image_paths_from_data(data)
-    data = En.load_images(image_paths)
-    data = En.apply_bboxes(data, En.bboxes)
-    full_metas = [dat["full_meta"] for dat in data]
-    print("crop shape", tuple(data[0]["image"].shape))
-    data[0]["image"]
-    data[0].keys()
-    img = data[0]["image"].detach().cpu()
-    # ImageMaskViewer([img,img],'im') # works
+    preds = En.run([ct], chunksize=1, overwrite=True, localiser_overwrite=False)
+    patch = En.P
+    tile_settings = patch.model_manager.inference_tile_settings() | patch.tile_overrides
 
 # %%
-    En.P.setup()
-    En.P.prepare_data(data=data, collate_fn=img_bbox_collated)
-    En.P.create_and_set_postprocess_transforms()
-
-# %%
-    batch = next(iter(En.P.predict()))
-# %%
-    print("pre-postprocess keys", sorted(batch.keys()))
-    img = batch["image"]
-    img.shape
-    batch.keys()
-    batch.keys()
-    bbo = batch["merged_boxes"]
-    scores = batch["merged_scores"]
-    pred = batch["stitched_seg"]
-    bbo2 = bbo[0]
-    lm  =pred[0,1]
-    im = img[0,0]
-    # ImageMaskViewer([im, lm],'im')
-    ImageBBoxViewer(im,bbo2)
-# %%
-    dici0 = batch
-    img = dici0["image"]
-    pred = dici0["stitched_seg"]
-    dici0.keys()
-    torch.save(dici0, "/s/agent_rw/tmp/lidc_020.pt")
+    tile_defaults = patch.model_manager.inference_tile_settings()
+    tile_overrides = patch.tile_overrides
+    tile_settings = tile_defaults.copy()
+    tile_settings.update(tile_overrides)
 
 # %%
 
-    # img2 = img[0,0]
-    # img2.shape
-    # ImageBBoxViewer(img2,bbo2) #HACK: perfect bbox and pred
 
-    batch2 = En.P.postprocess(batch)
-    batch2['image'].shape
-    batch2['pred'].shape
-    batch2['pred_box'][0]
-
-    pred = batch2['pred'][0]
-    bbo2 = batch2['pred_box'][0]
-    ImageMaskBboxViewer(pred, pred, bbo2)
-    # end PythonMethodScratch  # T:block_end|PackRetinaUNetPredsd.__call__
-# %%
-# SECTION:-------------------- LIDC cascade — 4 decollate + cascade post stepwise --------------------------------------
-    pred_patches = En.patch_prediction(data)
-    decollated = En.decollate_patches(pred_patches, En.bboxes, full_metas)
-    dici = decollated[0]
-    print("decollated keys", sorted(dici.keys()))
-    dici["pred_box"][0]
-    dici[run_p].shape  # seg keyed by run_p until MR merges it into "pred"
+    plan_path, plan = patch.matching_merge_plan(
+        patch.source_checkpoint, "cascade", tile_settings, patch.checkpoint_sha256
+    )
+    if plan is None:
+        raise RuntimeError(f"No matching fitted cascade plan at {plan_path}")
+    print(plan_path)
+    pprint(plan["parameters"])
 
 # %%
-    En.create_and_set_postprocess_transforms()
-    tfms = En.postprocess_transforms_dict
-    keys = En.postprocess_tfms_keys.split(",")  # the chain En.run applies (safe_mode drops Int)
-    for key in keys:
-        if key == "Sav":
-            continue
-        dici = tfms[key](dici)
-        fg = int(dici["pred"].sum()) if "pred" in dici else None
-        nbox = dici["pred_box"].shape[0] if "pred_box" in dici else None
-        print(key, "pred fg", fg, "n_boxes", nbox)
+    seg_path, = En.run([ct], chunksize=1, overwrite=True, localiser_overwrite=True)
+    sidecar_path = Path(det_output_paths(En.output_folder, ct)[1])
+    merged = json.loads(sidecar_path.read_text())
+    score_min = En.postprocess_transforms_dict["Sav"].score_min
+    visible = SidecarBoxFilter(score_min=score_min).filter_file(sidecar_path)
+    print(f"{len(merged['predictions'])} merged boxes in {sidecar_path}")
+    print(f"{len(visible['predictions'])} boxes at score >= {score_min}")
+    print(f"Segmentation: {seg_path}")
 
 # %%
-# SECTION:-------------------- LIDC cascade — 5 viz full volume ----------------------------------------------------------
-    src = helpers.load_images_nifti(imgs)[0]["image"].detach().cpu()
-    pred_full = dici["pred"][0].detach().cpu()
-    boxes_full = dici["pred_box"].detach().cpu()
-    src.shape
-    pred_full.shape
-    ImageMaskViewer([src, pred_full], "im")
-    ImageBBoxViewer(src, boxes_full)
+    def viewer_volume(path):
+        xyz = sitk.GetArrayFromImage(sitk.ReadImage(str(path))).transpose(2, 1, 0)
+        return torch.from_numpy(xyz)
 
-# %%
-# SECTION:-------------------- LIDC cascade — 6 CC vs GT ----------------------------------------------------------------
-# LIDC images only: needs lidc_lm/<case_id>; the litq images_unsegmented set has no GT.
-    gt_fn = lidc_lm / f"{case_id}.nii.gz"
-    gt_arr = sitk.GetArrayFromImage(sitk.ReadImage(str(gt_fn)))
-    gt_t = torch.from_numpy(gt_arr).permute(2, 1, 0).contiguous()
-    pred_t = pred_full.squeeze(0)
-    L_gt = LabelMapGeometryPT(li=gt_t, ignore_labels=[0], compute_feret=False)
-    L_pr = LabelMapGeometryPT(li=pred_t, ignore_labels=[0], compute_feret=False)
-    if len(L_gt.nbrhoods) and len(L_pr.nbrhoods):
-        cc_gt = L_gt.nbrhoods.iloc[0][["centroid_x", "centroid_y", "centroid_z"]].astype(float)
-        cc_pr = L_pr.nbrhoods.iloc[0][["centroid_x", "centroid_y", "centroid_z"]].astype(float)
-        dist = float(((cc_gt - cc_pr) ** 2).sum() ** 0.5)
-        print("CC dist voxels", dist, "gt", cc_gt.tolist(), "pred", cc_pr.tolist())
-    else:
-        print("CC skip: gt nbrhoods", len(L_gt.nbrhoods), "pred nbrhoods", len(L_pr.nbrhoods))
+    boxes = torch.from_numpy(sidecar_pred_boxes(visible))
+    ImageMaskBboxViewer(viewer_volume(ct), viewer_volume(seg_path), boxes)
 
-# %%
-# SECTION:-------------------- LIDC cascade — 7 full run (optional save) -----------------------------------------------
-    En.save = True
-    preds = En.run(imgs, chunksize=chunksize, overwrite=overwrite)
-    for img_fn, seg_fn in zip(imgs, preds):
-        sidecar = json.loads(Path(det_output_paths(En.output_folder, img_fn)[1]).read_text())
-        seg = sitk.GetArrayFromImage(sitk.ReadImage(str(seg_fn)))
-        print(seg_fn.name, "pred fg", int((seg > 0).sum()), "n_boxes", len(sidecar["predictions"]))

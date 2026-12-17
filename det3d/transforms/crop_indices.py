@@ -24,6 +24,7 @@ def volume_fg_bg_flat_indices(volume, bg_subsample=5):
 
 
 def volume_fg_flat_indices(volume):
+    """Return the flattened indices of foreground voxels in the volume."""
     fg, _ = mask_fg_bg_flat_indices(volume)
     return fg
 

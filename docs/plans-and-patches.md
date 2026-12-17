@@ -2,12 +2,12 @@
 
 ## Excel
 
-The `plans` sheet in `experiment_configs_det.xlsx` uses `patch_dim0` and `patch_dim1`, like FRAN segmentation plans.
+The `plans` sheet in `experiment_configs_det.xlsx` uses `patch_dim0`, `patch_dim1` and `patch_dim2`, like FRAN segmentation plans.
 
 `ConfigMakerDet` calls fran `parse_plan_row` → `derive_patch_size` → `make_patch_size`:
 
 ```
-patch_size = [patch_dim0, patch_dim0, patch_dim1]
+patch_size = [patch_dim0, patch_dim1, patch_dim2]
 ```
 
 Setting the patch dimensions to `auto` delegates the training patch to BoxC002. See [how det3d chooses the LBD training patch](planning/patch-size.md) for fixed and stride-adjusted examples.

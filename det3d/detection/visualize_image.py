@@ -55,6 +55,7 @@ def _labels_numpy(labels):
 
 
 def _box_visible(box, slice_axis, slice_idx):
+    """Return whether the slice intersects the box, including both endpoints."""
     x0, y0, z0, x1, y1, z1 = box
     if slice_axis == 0:
         return x0 <= slice_idx <= x1

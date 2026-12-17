@@ -31,6 +31,7 @@ class RetinaUNetManager(LossLoggingModule):
     }
 
     def __init__(self, project_title, configs, lr=None, sync_dist=False, finetuning=None):
+        """Build RetinaUNet from the project configuration, translating legacy finetuning settings."""
         super().__init__()
         self.sync_dist = sync_dist
         self.project = Project(project_title)
@@ -58,12 +59,18 @@ class RetinaUNetManager(LossLoggingModule):
 
     @property
     def net(self):
+        """Return the RetinaUNet model wrapped by the nnDetection training module."""
         return self.nndet_module.model
 
     @staticmethod
     def inference_tile_settings():
+        """Return the default box filters RetinaUNet applies within each inference tile.
+        The candidate limit, minimum box size and final detection cap come from
+        BaseRetinaNet. RetinaUNet sets the score threshold to 0 and the IoU
+        threshold for non-maximum suppression to 0.6. The inferer combines
+        these defaults with tile overrides when matching a fitted merge plan.
+        """
         from nndet.core.retina import BaseRetinaNet
-
         parameters = signature(BaseRetinaNet.__init__).parameters
         settings = {key: parameters[key].default for key in
                     ("detections_per_img", "topk_candidates", "remove_small_boxes")}
@@ -90,6 +97,7 @@ class RetinaUNetManager(LossLoggingModule):
 
     @staticmethod
     def network_class(plan):
+        """Select the nnFoundation RetinaUNet for a resenc encoder or the standard V001 otherwise."""
         if plan["encoder"] == "resenc":
             from det3d.detection.nnfoundation_encoder import RetinaUNetV001NNF
 
@@ -118,6 +126,7 @@ class RetinaUNetManager(LossLoggingModule):
 
     @staticmethod
     def plan_from_det3d(configs):
+        """Build the nnDetection plan with the architecture, anchors and training patch size."""
         # AI
         plan_train = configs["plan_train"]
         plan = {
@@ -161,6 +170,7 @@ class RetinaUNetManager(LossLoggingModule):
 
     @staticmethod
     def nndet_target_classes(target_boxes, target_classes_raw, fg_labels):
+        """Map box labels to zero-based indices in fg_labels order, ignoring labels beyond each case’s box count."""
         # AI
         label_to_idx = {int(v): i for i, v in enumerate(fg_labels)}
         out = []
@@ -183,6 +193,10 @@ class RetinaUNetManager(LossLoggingModule):
         *,
         seg_key="lm",
     ):
+        """Convert images, boxes and masks to nnDetection training inputs.
+
+        Box classes start at zero. In the mask from seg_key, foreground classes
+        follow fg_labels order starting at one. All other voxels map to zero."""
         # AI
         data = batch["image"].as_subclass(torch.Tensor)
         n = int(data.shape[0])
@@ -211,6 +225,7 @@ class RetinaUNetManager(LossLoggingModule):
 
     @staticmethod
     def fast_nndet_batch_to_device(nb, device):
+        """Move images and all detection and segmentation targets to device in place and return the batch."""
         # AI
         nb["data"] = nb["data"].to(device)
         nb["target_boxes"] = [b.to(device) for b in nb["target_boxes"]]
@@ -219,6 +234,7 @@ class RetinaUNetManager(LossLoggingModule):
         return nb
 
     def step_losses(self, batch, batch_idx, evaluation=False):
+        """Run nnDetection’s train_step and return its losses, prediction and converted batch."""
         nb = self.det3d_batch_to_nndet(batch, self.plan["fg_labels"])
         nb = self.fast_nndet_batch_to_device(nb, batch["image"].device)
         losses, prediction = self.net.train_step(
@@ -234,6 +250,7 @@ class RetinaUNetManager(LossLoggingModule):
         return losses, prediction, nb
 
     def training_step(self, batch, batch_idx):
+        """Log the component losses and return their sum, storing predictions when the trainer requests them."""
         store_preds = getattr(self.trainer, "store_preds", False)
         losses, prediction, nb = self.step_losses(batch, batch_idx, evaluation=store_preds)
         if store_preds:
@@ -244,11 +261,13 @@ class RetinaUNetManager(LossLoggingModule):
         return total
 
     def on_validation_epoch_start(self):
+        """Reset both evaluators and clear the patch-stream flag for the new epoch."""
         self._val_patch_stream = False
         self.nndet_module.box_evaluator.reset()
         self.nndet_module.seg_evaluator.reset()
 
     def validate_full_volume(self, batch):
+        """Evaluate the highest-scoring boxes for one full volume and store them in the batch for display."""
         from det3d.inference.retinaunet_nifti import nndet_predict_case
 
         image = batch["image"][0]
@@ -275,6 +294,9 @@ class RetinaUNetManager(LossLoggingModule):
         )]
 
     def validation_step(self, batch, batch_idx):
+        """Evaluate boxes on full volumes, or log patch losses and evaluate segmentation.
+
+        Patch batches also contribute box metrics unless validation_impl is patch_stream."""
         if self.configs["dataset_params"].get("valid_impl") == "full_volume":
             self.validate_full_volume(batch)
             return
@@ -309,6 +331,7 @@ class RetinaUNetManager(LossLoggingModule):
         )
 
     def on_validation_epoch_end(self):
+        """Log epoch metrics and use segmentation Dice for val0_metric when validation included a patch stream."""
         metric_scores, _ = self.nndet_module.box_evaluator.finish_online_evaluation()
         self.nndet_module.box_evaluator.reset()
         for key, value in metric_scores.items():
@@ -325,6 +348,7 @@ class RetinaUNetManager(LossLoggingModule):
         self.log("val0_metric", val_metric, prog_bar=True, sync_dist=self.sync_dist)
 
     def configure_optimizers(self):
+        """Build the detection optimizer and learning-rate scheduler using the configured monitor."""
         holder = {}
         return configure_detection_optimizers(
             self.net,
@@ -355,6 +379,7 @@ class SegmentationEvaluatorTorch(SegmentationEvaluator):
     """nnDetection's global seg dice with tp/fp/fn counted on the device; finish_online_evaluation is nnDetection's."""
 
     def run_online_evaluation(self, seg_probs, target):  #AI
+        """Accumulate per-class foreground TP, FP and FN counts from the highest-probability class at each voxel."""
         output_seg = seg_probs.argmax(dim=1)
         tp, fp, fn = [], [], []
         for c in range(1, seg_probs.shape[1]):

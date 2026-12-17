@@ -1,6 +1,6 @@
 # How det3d chooses the LBD training patch
 
-The spreadsheet supplies `patch_dim0` and `patch_dim1`. Two numbers give a requested patch of `[dim0, dim0, dim1]`. If either cell is `auto`, BoxC002 chooses the whole patch.
+The spreadsheet supplies `patch_dim0`, `patch_dim1` and `patch_dim2` in patch-axis order. If any cell is `auto`, BoxC002 chooses the whole patch.
 
 | Spreadsheet dimensions | Model strides | Training patch |
 |---|---|---|

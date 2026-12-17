@@ -5,6 +5,7 @@ from monai.transforms import MapTransform
 
 
 def maybe_squeeze(lm, desired_dim=3):
+    """Clone the label map at the requested rank, removing a singleton channel if needed."""
     # Accept a leading singleton channel from loaders.
 
     # Return a cloned tensor so downstream writes are isolated.

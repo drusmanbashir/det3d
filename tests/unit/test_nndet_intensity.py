@@ -102,10 +102,10 @@ def _det_plan_maker(tmp_path, row, monkeypatch):  #AI
     monkeypatch.setattr("fran.configs.plan_keys.DS", {"tds": SimpleNamespace(organ="misc", folder=tmp_path, name="tds")})
     maker = object.__new__(parser.ConfigMakerDet)
     maker.project = SimpleNamespace(project_folder=tmp_path, project_title="test")
-    full_row = {"batch_size": "auto", "model": "auto", "val_patch_size": "auto", "encoder": None, "pretrained": None,
+    full_row = {"batch_size": "auto", "model": "auto", "val_patch_size": "auto", "encoder": None, "pretrained": "none",
                 "datasources": "tds", "remapping_source": None, "remapping_lbd_rbd": None, "remapping_train": None,
-                "remapping_imported": None, "merge_imported_labels": False} | row
-    maker.plans = pd.DataFrame([full_row], index=[1])
+                "remapping_imported": None, "merge_imported_labels": False, "epochs": 1} | row
+    maker.plans = pd.DataFrame([full_row], index=[1], dtype=object)
     maker.configs = {"dataset_params": {}, "model_params": dict(MODEL_PARAMS)}
     maker._sheet_configs = {sheet: dict(values) for sheet, values in maker.configs.items()}
     return maker
@@ -126,26 +126,30 @@ def _write_resolved(maker, resolved, fits=None):  #AI
 def test_detection_config_loads_without_plan_file(tmp_path, monkeypatch):  #AI
     """Load the sheet plan while its auto values are still unresolved."""
     maker = _det_plan_maker(tmp_path, {
-        "mode": "lbd", "spacing": "auto", "patch_dim0": 192, "patch_dim1": 96, "batch_size": 4,
+        "mode": "lbd", "spacing": "auto", "patch_dim0": 256, "patch_dim1": 192,
+        "patch_dim2": 96, "batch_size": 4,
     }, monkeypatch)
     maker.setup(1)
     plan = maker.configs["plan_train"]
     assert plan["spacing"] == "auto"
-    assert plan["patch_size"] == [192, 192, 96]
+    assert plan["patch_size"] == [256, 192, 96]
     assert plan["batch_size"] == 4
     assert plan["model"] == "auto"
 
 
 def test_detection_resolved_plan_keeps_fixed_workbook_patches(tmp_path, monkeypatch):  #AI
     """A saved fit cannot replace fixed training or validation patch dimensions."""
-    maker = _det_plan_maker(tmp_path, {"mode": "lbd", "spacing": [1, 1, 2], "patch_dim0": 192, "patch_dim1": 96}, monkeypatch)
+    maker = _det_plan_maker(tmp_path, {
+        "mode": "lbd", "spacing": [1, 1, 2], "patch_dim0": 256, "patch_dim1": 192,
+        "patch_dim2": 96,
+    }, monkeypatch)
     intensity = {"mean": 1, "sd": 2, "percentile_00_5": -3, "percentile_99_5": 5}
     gpu_fit = {"patch_size": [160, 160, 96], "val_patch_size": [160, 160, 96], "batch_size": 4, "model": MODEL}
     _write_resolved(maker, {
         "spacing": [1, 1, 2], "fg_labels": [2], "intensity_properties": intensity, "optimizer": "unused",
     }, {"m32": {"plan_train": gpu_fit, "fit": {}}, "m24": {"plan_train": dict(gpu_fit, batch_size=2), "fit": {}}})
     maker.setup(1)
-    assert maker.configs["plan_train"]["patch_size"] == [192, 192, 96]  # no GPU key: GPU-independent values only
+    assert maker.configs["plan_train"]["patch_size"] == [256, 192, 96]  # no GPU key: GPU-independent values only
     assert maker.configs["plan_train"]["fg_labels"] == [2]
     maker.setup(1, gpu_key="m24")
     assert maker.configs["plan_train"]["batch_size"] == 2
@@ -154,9 +158,9 @@ def test_detection_resolved_plan_keeps_fixed_workbook_patches(tmp_path, monkeypa
     assert maker.configs["plan_train"] is not maker.configs["plan_valid"]
     for split in ("train", "valid", "test"):
         plan = maker.configs[f"plan_{split}"]
-        assert plan["patch_size"] == [192, 192, 96]
-        assert plan["val_patch_size"] == [192, 192, 96]
-        assert (plan["patch_dim0"], plan["patch_dim1"]) == (192, 96)
+        assert plan["patch_size"] == [256, 192, 96]
+        assert plan["val_patch_size"] == [256, 192, 96]
+        assert (plan["patch_dim0"], plan["patch_dim1"], plan["patch_dim2"]) == (256, 192, 96)
         assert plan["batch_size"] == 4
         assert plan["model"] == MODEL
         assert plan["fg_labels"] == [2]
@@ -166,7 +170,7 @@ def test_detection_resolved_plan_keeps_fixed_workbook_patches(tmp_path, monkeypa
 
 
 def test_detection_reuses_saved_values_by_plan_id(tmp_path, monkeypatch):
-    row = {"mode": "lbd", "spacing": "auto", "patch_dim0": 192, "patch_dim1": 96}
+    row = {"mode": "lbd", "spacing": "auto", "patch_dim0": 192, "patch_dim1": 192, "patch_dim2": 96}
     resolved = {"spacing": [1, 1, 2], "val_patch_size": [192, 192, 96]}
     path = _write_resolved(_det_plan_maker(tmp_path, row, monkeypatch), resolved)
     path.write_bytes(pickle.dumps({"requested": {"legacy": True}, "plan_train": resolved}))

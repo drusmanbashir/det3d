@@ -4,6 +4,7 @@ from utilz.stringz import ast_literal_eval
 
 
 def _ensure_4d(t):
+    """Add a leading channel to a 3D patch and preserve its metadata when present."""
     if t.dim() == 3:
         out = t.unsqueeze(0)
         if hasattr(t, "meta"):

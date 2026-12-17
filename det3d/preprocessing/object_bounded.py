@@ -91,6 +91,7 @@ class _OBJWorker(RayWorkerBase):
         return {"image": row["image"], "lm": row["lm"]}
 
     def save_bbox_sidecar(self, patch, suffix):
+        """Write the patch boxes, labels, and ignored labels to the matching JSON file."""
         image = patch[self.image_key]
         fn = Path(image[0].meta["filename_or_obj"])
         stem = strip_extension(fn.name) + "_" + suffix

@@ -4,6 +4,7 @@ from monai.losses.giou_loss import BoxGIoULoss
 
 
 def apply_detector_loss_plan(detector, configs):
+    """Configure the classification and box regression losses, using GIoU for Retina U-Net."""
     retinanet = configs["retinanet"]
     arch = str(configs["model_params"]["arch"]).lower()
     cls_loss = str(retinanet["cls_loss"]).lower()

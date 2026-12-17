@@ -12,6 +12,7 @@ from fran.preprocessing.plan_intensity import plan_intensity_properties
 
 
 def main():
+    """Generate object-bounded patches for the project, plan, and optional case selection."""
     parser = argparse.ArgumentParser(
         description="Object-bounded detection preprocessing to images/lms/bboxes *_bboxN.json"
     )

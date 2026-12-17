@@ -237,6 +237,7 @@ def fit_plan(project, maker, plan, index, refit, *, batch_size=None):  #AI
             lambda patch, batch: planner.memory_estimate(patch, batch, row["model"]),
             settings=linked.describe(),
         )
+        append_center_ranges(lbd_folder, row["patch_size"], plan["prezoom_scale"], False)
         return
 
     def fit():
@@ -253,3 +254,22 @@ def fit_plan(project, maker, plan, index, refit, *, batch_size=None):  #AI
     )
     patch = entry["plan_train"].get("patch_size", row["patch_size"])
     append_center_ranges(lbd_folder, patch, plan["prezoom_scale"], fitted_now)
+
+
+# %%
+if __name__ == "__main__":
+# SECTION: PANGS on the full local LIDC cohort
+    from det3d.configs.parser import ConfigMakerDet
+    from fran.configs.defaults import gpu_fit_key
+    from fran.managers import Project
+
+    project = Project("lidc")
+    plan_id = "pangs979"
+    gpu_index = 0
+    maker = ConfigMakerDet(project)
+    gpu_key = gpu_fit_key(gpu_index)
+    maker.setup(plan_id, gpu_key=gpu_key, load_gpu_fit=False)
+
+# %% Same planner call as training. Requires routine local preprocessing of pangs979.
+    fit_plan(project, maker, maker.configs["plan_train"], gpu_index, refit=False)
+    maker.setup(plan_id, gpu_key=gpu_key)

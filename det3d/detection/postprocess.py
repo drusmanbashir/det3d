@@ -1,3 +1,5 @@
+"""Resolve score, suppression, and detection-count settings for box selection."""
+
 POSTPROCESS_KEYS = ("score_thresh", "nms_thresh", "detections_per_img")
 
 

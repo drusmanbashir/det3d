@@ -702,8 +702,8 @@ class NNDetInferer(DetPatchRetinaUNet):
         """Match fitted merge parameters to the checkpoint and tile filter. Mirror axes are not matched: one plan
         serves whatever mirroring inference chooses (the record keeps the axes it was fitted with)."""
         path = cls.merge_plan_path(ckpt, mode)
-        if not path.is_file():
-            return path, None
+        # if not path.is_file():  #  THIS seems like a needless guard
+        #     return path, None
         record = json.loads(path.read_text())
         if record["mode"] != mode or not record["parameters"] or record.get("tile_settings") != tile_settings:
             return path, None
