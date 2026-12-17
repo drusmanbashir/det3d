@@ -58,11 +58,11 @@ def stub_model(self):
 
 
 P.NNDetInferer.prepare_model = stub_model
+'''
+
+SOURCE_CODE = '''
 P.NNDetInferer.create_and_set_preprocess_transforms = lambda self: setattr(
     self, "preprocess_compose", LoadImaged(keys=["image"], ensure_channel_first=True))
-runs = []
-stage = P.NNDetInferer.merge_plan_stage
-P.NNDetInferer.merge_plan_stage = lambda self, mode="whole-scan": runs.append(mode) or stage(self, mode)
 
 folder = Path(COMMON_PATHS["cold_storage_folder"]).parent / "lidc"
 cases = {"a": 3, "free": None, "train": 3}  # nodule label (None: no nodule)
@@ -84,7 +84,7 @@ with sqlite3.connect(project.db) as conn:
                      ("lidc", "lidc", case_id, f"/x/{case_id}.nii.gz", f"/x/{case_id}.nii.gz", "", "", "[]", 0, fold, 0))
 
 plan = {"plan_name": "p", "datasources": "lidc", "remapping_source": [{1: 1, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2}],
-        "remapping_lbd_rbd": None, "remapping_train": None, "merge_imported_labels": None, "mode": "lbd",
+        "remapping_lbd_rbd": None, "remapping_train": None, "merge_imported_labels": None, "mode": "source",
         "spacing": [1, 1, 1], "patch_size": [16, 16, 8], "fg_labels": [2]}
 configs = {"plan_train": plan, "dataset_params": {"fold": 0, "inference_tta": TTA, "inference_overlap": 0.5},
            "model_params": {"arch": "retinaunet", "compiled": 0}, "postprocess": POST}
@@ -98,9 +98,20 @@ def save(epoch):
     return hashlib.sha256(ckpt.read_bytes()).hexdigest()
 
 
-def setup():
+def make_inferer():
     inf = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt,
                         mirror_axes=None if TTA else ())
+    return inf
+'''
+
+SOURCE_SETUP_CODE = '''
+runs = []
+stage = P.NNDetInferer.merge_plan_stage
+P.NNDetInferer.merge_plan_stage = lambda self, mode="whole-scan": runs.append(mode) or stage(self, mode)
+
+
+def setup():
+    inf = make_inferer()
     inf.setup()
     return inf
 
@@ -135,10 +146,117 @@ out["lookup"] = [p.name for p in run_checkpoints("RUN")]
 print("JSON=" + json.dumps(out))
 '''
 
+SOURCE_FIT_CODE = '''
+sha = save(60)
+inf = make_inferer()
+record = inf.merge_plan_stage()
+assert record["mode"] == "whole-scan"
+assert record["case_ids"] == ["a", "free"]
+assert record["label_map"] == {2: 0}
+assert record["checkpoint_sha256"] == sha
+artifact = ckpt.parent / "inference_plans" / "last_whole-scan.json"
+assert artifact.is_file()
+'''
 
-@pytest.mark.parametrize("tta", [8, 0])
-def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_path, tta):
-    """tta 0: the identity view is saved as one state slot and swept (ruling: the stage runs unattended)."""
+
+LBD_CODE = '''
+from monai.data import MetaTensor
+from fran.utils.folder_names import FolderNames
+
+project = Project("lidcproj")
+project.project_folder.mkdir(parents=True)
+project.create_tables()
+with sqlite3.connect(project.db) as conn:
+    for case_id, fold in (("a", 0), ("b", 0), ("excluded", 0), ("train", 1)):
+        row = ("lidc", "lidc", case_id, f"/x/{case_id}.nii.gz", f"/x/{case_id}.nii.gz",
+               "", "", "[]", 0, fold, 0)
+        conn.execute("INSERT INTO datasources VALUES (?,?,?,?,?,?,?,?,?,?,?)", row)
+
+plan = {
+    "plan_name": "p", "datasources": "lidc", "mode": "lbd",
+    "remapping_source": [{1: 1, 2: 2, 3: 2, 4: 3}], "remapping_lbd_rbd": None,
+    "spacing": [1, 1, 1], "patch_size": [16, 16, 8], "fg_labels": [4],
+    "fg_indices_exclude": [], "expand_by": [0, 0, 0], "det_lbd": True,
+    "preprocessing_clip_center": True,
+    "intensity_properties": {"percentile_00_5": -1000, "percentile_99_5": 1000, "mean": 0, "sd": 1},
+}
+names = FolderNames(project, plan)
+folder = names.lbd_folder
+for kind in ("images", "lms"):
+    target = folder / kind
+    target.mkdir(parents=True)
+
+affine = torch.tensor([[0, -1, 0, 101], [0.5, 0, 0, 202], [0, 0, 2, 303], [0, 0, 0, 1]])
+for case_id, fill in (("a", 2.5), ("b", 3.5)):
+    image = torch.full((14, 16, 8), fill)
+    lm = torch.zeros_like(image, dtype=torch.uint8)
+    lm[3:11, 4:12, 2:6] = 4
+    lm[0:2, 0:2, 0:2] = 1
+    lm[12, 14, 0] = 4
+    meta = {"original_affine": torch.eye(4), "spatial_shape": (100, 200, 300)}
+    crop = MetaTensor(image, affine=affine, meta=meta)
+    labels = MetaTensor(lm, affine=affine)
+    torch.save(crop, folder / "images" / f"{case_id}.pt")
+    torch.save(labels, folder / "lms" / f"{case_id}.pt")
+
+configs = {
+    "plan_train": plan, "model_params": {"arch": "retinaunet", "compiled": 0},
+    "dataset_params": {"fold": 0, "inference_overlap": 0.5}, "postprocess": POST,
+}
+hp = {"project_title": "lidcproj", "configs": configs, "lr": None}
+root = Path(COMMON_PATHS["checkpoints_parent_folder"])
+ckpt = root / "lidcproj" / "det3d" / "RUN" / "checkpoints" / "last.ckpt"
+ckpt.parent.mkdir(parents=True)
+torch.save({"epoch": 60, "datamodule_hyper_parameters": hp}, ckpt)
+
+seen = []
+predict = Net.inference_step
+
+
+def check_tile(self, x):
+    assert x.device.type == "cpu"
+    assert x.shape == (1, 1, 16, 16, 8)
+    fill = x[0, 0, 1, 0, 0].item()
+    expected = torch.full_like(x[:, :, 1:-1], fill)
+    torch.testing.assert_close(x[:, :, 1:-1], expected)
+    assert torch.count_nonzero(x[:, :, [0, -1]]) == 0
+    seen.append(fill)
+    return predict(self, x)
+
+
+Net.inference_step = check_tile
+write_ground_truth = P.NNDetInferer.write_ground_truth
+
+
+def check_reference(case_id, records, properties, label_map, gt_dir):
+    np.testing.assert_array_equal(properties["native_affine"], affine.numpy())
+    expected = [{"bbox_xyzxyz": [3.0, 4.0, 2.0, 11.0, 12.0, 6.0], "label": 4}]
+    assert records == expected
+    write_ground_truth(case_id, records, properties, label_map, gt_dir)
+
+
+P.NNDetInferer.write_ground_truth = staticmethod(check_reference)
+inf = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
+record = inf.merge_plan_stage(case_ids=["a", "b"])
+assert seen == [2.5, 3.5]
+assert record["case_ids"] == ["a", "b"]
+assert record["label_map"] == {4: 0}
+assert record["reference_dusting_threshold_mm"] == 1.0
+assert record["score"] == 1.0, record
+artifact = ckpt.parent / "inference_plans" / "last_cascade.json"
+saved = json.loads(artifact.read_text())
+assert saved["mode"] == "cascade"
+assert saved["case_ids"] == ["a", "b"]
+assert saved["checkpoint_sha256"] == hashlib.sha256(ckpt.read_bytes()).hexdigest()
+assert not (artifact.parent / "last_whole-scan.json").exists()
+folder.rename(folder.with_name("moved"))
+other = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
+other.merge_plan_stage()
+assert seen == [2.5, 3.5]
+'''
+
+
+def run_stage(tmp_path, code):
     store = tmp_path / "store"
     conf = tmp_path / "conf"
     conf.mkdir()
@@ -154,10 +272,31 @@ def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_pa
     repo = str(Path(__file__).resolve().parents[3])  # the checkout under test, not the installed det3d
     env = dict(os.environ, FRAN_CONF=str(conf), CUDA_VISIBLE_DEVICES="",
                PYTHONPATH=os.pathsep.join(filter(None, [repo, os.environ.get("PYTHONPATH")])))
-    result = subprocess.run([sys.executable, "-c", f"TTA = {tta}\n" + textwrap.dedent(CODE)], env=env, cwd=conf,
-                            capture_output=True, text=True)
+    script = textwrap.dedent(CODE + code)
+    result = subprocess.run([sys.executable, "-c", script], env=env, cwd=conf, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-4000:]
-    out = json.loads([ln for ln in result.stdout.splitlines() if ln.startswith("JSON=")][-1][5:])
+    return result.stdout
+
+
+def test_stage_uses_stored_lbd_crops(tmp_path):
+    """Fails when training sweeps raw scans or changes stored crop intensities or reference geometry."""
+    run_stage(tmp_path, LBD_CODE)
+
+
+def test_direct_stage_uses_source_validation_scans(tmp_path):
+    """Fails when a source checkpoint needs a fitted plan before its first sweep."""
+    code = "TTA = 0\n" + SOURCE_CODE
+    code += SOURCE_FIT_CODE
+    run_stage(tmp_path, code)
+
+
+@pytest.mark.parametrize("tta", [8, 0])
+def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_path, tta):
+    """tta 0: the identity view is saved as one state slot and swept (ruling: the stage runs unattended)."""
+    code = f"TTA = {tta}\n" + SOURCE_CODE
+    code += SOURCE_SETUP_CODE
+    stdout = run_stage(tmp_path, code)
+    out = json.loads([ln for ln in stdout.splitlines() if ln.startswith("JSON=")][-1][5:])
     assert out["first"] == dict(runs=1, plan="inference_plans/last_whole-scan.json", sha=True, cases=["a", "free"],
                                 label_map={"2": 0}, dust=1.0, stage_left=False, merge_iou=True)
     assert out["second_runs"] == 1

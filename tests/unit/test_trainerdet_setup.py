@@ -44,14 +44,21 @@ def test_fit_runs_merge_plan_stage_on_last_checkpoint(tmp_path, rank_zero, arch,
         def __init__(self, run, **kwargs):
             built.append((run, kwargs))
 
-        def setup(self):
-            built.append("setup")
+        def merge_plan_stage(self, case_ids=None):
+            built.append(("merge_plan_stage", case_ids))
+            return {"mode": "cascade"}
 
         def winners_path(self, mode):
-            return last.parent / "inference_plans" / f"last_{mode}.json"
+            built.append(("winners_path", mode))
+            folder = last.parent / "inference_plans"
+            path = folder / f"last_{mode}.json"
+            return path
 
     with patch.object(Trainer, "fit", autospec=True) as fit, patch("det3d.inference.patch.NNDetInferer", Inferer):
         trainer.fit(ckpt_path="resume.ckpt")
     assert fit.call_args.kwargs == {"ckpt_path": "resume.ckpt"}
-    expected = [("RUN", dict(project_title="lidc", devices=[1], ckpt=last)), "setup"] if staged else []
+    expected = []
+    if staged:
+        kwargs = dict(project_title="lidc", devices=[1], ckpt=last)
+        expected = [("RUN", kwargs), ("merge_plan_stage", None), ("winners_path", "cascade")]
     assert built == expected

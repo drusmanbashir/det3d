@@ -1,43 +1,81 @@
-"""Validation-fold inputs of the det3d merge-plan stage: case ids from the project's fold database, images and
-label maps from the host's dataset registry, reference boxes from those label maps."""
+"""Validation-fold inputs and reference boxes for the det3d merge-plan stage."""
 
 from pathlib import Path
 
 import SimpleITK as sitk
 from fran.configs.remapping import parse_excel_datasources, parse_nested_remapping
 from fran.data.dataregistry import DS
+from fran.utils.folder_names import FolderNames
 from label_analysis.geometry_itk import LabelMapGeometryITK
+from utilz.itk_sitk import monai_to_sitk_image
 
 from det3d.geometry.lmg import voxel_start_size_to_xyzxyz
 
 DUSTING_THRESHOLD_MM = 1.0  # label_analysis dust: PCA major axis below it is removed, flat blobs kept
 
 
-def validation_cases(project, plan, fold):
-    """{case_id: {image, lm, remapping}} for the validation ids of `fold` over the plan's datasources
-    (`Project.get_train_val_case_ids`, unfiltered). Raises FileNotFoundError naming what this host lacks."""
+def validation_cases(project, plan, fold, stored_input=False, case_ids=None):
+    """Resolve validation-fold files, optionally for a subset of case IDs."""
     if not project.db.is_file():
         raise FileNotFoundError(f"fold database {project.db}")
     datasources = parse_excel_datasources(plan["datasources"])
-    remappings = parse_nested_remapping(plan, "remapping_source", as_dict=True) or [None] * len(datasources)
-    remapping = dict(zip(datasources, remappings))
-    _, case_ids = project.get_train_val_case_ids(fold, datasources)
-    rows = project.df.set_index("case_id").loc[case_ids]
-    cases = {}
-    for case_id, row in rows.iterrows():
-        folder = DS[row["ds"]].folder
-        cases[case_id] = dict(image=folder / "images" / Path(row["image"]).name,
-                              lm=folder / "lms" / Path(row["lm"]).name, remapping=remapping[row["ds"]] or {})
+    _, validation_ids = project.get_train_val_case_ids(fold, datasources)
+    if case_ids is not None:
+        requested_ids = list(case_ids)
+        unknown_ids = set(requested_ids)
+        unknown_ids.difference_update(validation_ids)
+        if unknown_ids:
+            unknown = sorted(unknown_ids)
+            raise ValueError(f"case IDs outside validation fold {fold}: {unknown}")
+        validation_ids = requested_ids
+    if stored_input:
+        names = FolderNames(project, plan)
+        folder = names.lbd_folder
+        images = folder / "images"
+        lms = folder / "lms"
+        cases = {}
+        for case_id in validation_ids:
+            image = images / f"{case_id}.pt"
+            lm = lms / f"{case_id}.pt"
+            cases[case_id] = dict(image=image, lm=lm, remapping={})
+    else:
+        cases = source_cases(project, plan, datasources, validation_ids)
     missing = [str(p) for case in cases.values() for p in (case["image"], case["lm"]) if not p.is_file()]
     if not cases or missing:
         raise FileNotFoundError(f"fold {fold}: {len(cases)} cases, missing files {missing[:5]}")
     return cases
 
 
+def source_cases(project, plan, datasources, case_ids):
+    remappings = parse_nested_remapping(plan, "remapping_source", as_dict=True)
+    if not remappings:
+        remappings = [None] * len(datasources)
+    assignments = zip(datasources, remappings)
+    remapping = dict(assignments)
+    indexed = project.df.set_index("case_id")
+    rows = indexed.loc[case_ids]
+    cases = {}
+    for case_id, row in rows.iterrows():
+        folder = DS[row["ds"]].folder
+        image_name = Path(row["image"]).name
+        lm_name = Path(row["lm"]).name
+        images = folder / "images"
+        lms = folder / "lms"
+        image = images / image_name
+        lm = lms / lm_name
+        source_remapping = remapping[row["ds"]] or {}
+        cases[case_id] = dict(image=image, lm=lm, remapping=source_remapping)
+    return cases
+
+
 def reference_records(lm_path, remapping, fg_labels, dusting_threshold=DUSTING_THRESHOLD_MM):
     """Native voxel-edge XYZXYZ box and label of every connected component of each label in `fg_labels`, after
     `remapping` (labels it does not name keep their value) and label_analysis dust at `dusting_threshold` mm."""
-    lm = sitk.ReadImage(str(lm_path))
+    lm_path = Path(lm_path)
+    if lm_path.suffix == ".pt":
+        lm, _ = monai_to_sitk_image(lm_path)
+    else:
+        lm = sitk.ReadImage(str(lm_path))
     stats = sitk.LabelShapeStatisticsImageFilter()
     stats.Execute(sitk.Cast(lm, sitk.sitkUInt16))
     change = {}

@@ -68,6 +68,14 @@ def test_missing_fold_data_raises(tmp_path, monkeypatch):
         merge_plan.validation_cases(project, PLAN, 0)
 
 
+def test_fit_rejects_unsupported_training_mode():
+    """Fails when an unsupported training mode selects a sweep input."""
+    inf = NNDetInferer.__new__(NNDetInferer)
+    inf.plan = {"mode": "patch"}
+    with pytest.raises(ValueError, match="training mode 'patch'"):
+        inf.merge_plan_stage()
+
+
 def test_references(tmp_path):
     lm = np.zeros((20, 16, 12), np.uint8)
     lm[:, :, :2] = 1                       # lung: remapped to 1, not a foreground label
@@ -107,7 +115,7 @@ def collector(tmp_path, oom_at):
         Path(gt_dir).mkdir(exist_ok=True)
         (Path(gt_dir) / f"{case_id}_boxes_gt.npz").write_bytes(b"")
 
-    inf.prepare_case = lambda case_id, path: {"case_id": case_id}
+    inf.prepare_case = lambda case_id, path, preprocess: {"case_id": case_id}
     inf.case_properties = lambda batch: {}
     inf.write_ground_truth = write_gt
     inf.predict_inner = predict
@@ -121,16 +129,16 @@ def collector(tmp_path, oom_at):
 
 def test_out_of_memory_halves_tile_batch_and_rerun_skips_done_cases(tmp_path):
     inf, calls, refs = collector(tmp_path, oom_at={8})
-    inf.collect_states({"a": "a.nii.gz", "b": "b.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0})
+    inf.collect_states({"a": "a.nii.gz", "b": "b.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0}, None)
     assert calls == [("a", 8), ("a", 4), ("b", 4)] and inf.inferer.sw_batch_size == 4
-    inf.collect_states({"a": "a.nii.gz", "b": "b.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0})
+    inf.collect_states({"a": "a.nii.gz", "b": "b.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0}, None)
     assert len(calls) == 3
 
 
 def test_out_of_memory_at_batch_1_raises(tmp_path):
     inf, calls, refs = collector(tmp_path, oom_at={8, 4, 2, 1})
     with pytest.raises(torch.cuda.OutOfMemoryError):
-        inf.collect_states({"a": "a.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0})
+        inf.collect_states({"a": "a.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0}, None)
     assert [batch for _, batch in calls] == [8, 4, 2, 1]
 
 
