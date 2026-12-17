@@ -140,14 +140,14 @@ class TrainerDet(Trainer):
             self.merge_plan_stage()
 
     def merge_plan_stage(self, case_ids=None):
-        from det3d.inference.patch import NNDetInferer
+        from det3d.inference.patch import RetinaUNetNNDetInferer
 
         checkpoint_dir = Path(self.trainer.checkpoint_callback.dirpath)
         ckpt = checkpoint_dir / "last.ckpt"
         run = ckpt.parents[1].name
         device = self.trainer.strategy.root_device
         devices = [device.index] if device.type == "cuda" else "cpu"
-        inferer = NNDetInferer(run, project_title=self.project.project_title, devices=devices, ckpt=ckpt)
+        inferer = RetinaUNetNNDetInferer(run, project_title=self.project.project_title, devices=devices, ckpt=ckpt)
         record = inferer.merge_plan_stage(case_ids=case_ids)
         path = inferer.winners_path(record["mode"])
         return path

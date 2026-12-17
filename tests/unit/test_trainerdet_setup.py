@@ -54,7 +54,7 @@ def test_fit_runs_merge_plan_stage_on_last_checkpoint(tmp_path, rank_zero, arch,
             path = folder / f"last_{mode}.json"
             return path
 
-    with patch.object(Trainer, "fit", autospec=True) as fit, patch("det3d.inference.patch.NNDetInferer", Inferer):
+    with patch.object(Trainer, "fit", autospec=True) as fit, patch("det3d.inference.patch.RetinaUNetNNDetInferer", Inferer):
         trainer.fit(ckpt_path="resume.ckpt")
     assert fit.call_args.kwargs == {"ckpt_path": "resume.ckpt"}
     expected = []

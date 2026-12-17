@@ -31,7 +31,7 @@ flowchart TB
     d1["Retina U-Net CLI<br/>D/run/inference/infer_cascade.py<br/>main"]
     d2["Localiser crop<br/>D/inference/cascade.py<br/>DetSegBBoxCascadeInferer"]
     d3["Spacing, RAS, clip and rescale<br/>D/inference/patch.py<br/>create_preprocess_transforms"]
-    d4["Sliding window, eight views by default<br/>D/inference/patch.py<br/>DetPatchRetinaUNet.predict_inner"]
+    d4["Sliding window, eight views by default<br/>D/inference/patch.py<br/>RetinaUNetInferer.predict_inner"]
     d5["Per-tile decode, NMS 0.6, keep up to 100<br/>N/nndet/core/retina.py<br/>BaseRetinaNet.postprocess_detections_single_image"]
     d6["Merge tiles within each view, then cluster across views<br/>D/inference/patch.py<br/>make_tta_ensembler, merge_tta_views"]
     d7["Invert spacing, orientation, crop offset<br/>D/inference/post.py<br/>InvPreprocessBoxd, Offd, BoxRd"]
@@ -48,7 +48,7 @@ flowchart TB
 
 **det3d today.** Retina U-Net uses MONAI's sliding-window grid with the checkpoint overlap or an explicit override. The default eight-view path uses it even when the crop fits in one patch.
 
-**Home.** `DetPatchRetinaUNet.predict_inner` in `D/inference/patch.py`, on top of `BaseInferer` in `F/inference/base.py`.
+**Home.** `RetinaUNetInferer.predict_inner` in `D/inference/patch.py`, on top of `BaseInferer` in `F/inference/base.py`.
 
 **Issues in det3d code.** B9, E2 in [issues.md](issues.md).
 
@@ -60,7 +60,7 @@ flowchart TB
 
 **det3d today.** Retina U-Net prediction and merge-plan fitting default to the same eight views. Pass `mirror_axes=()` for identity only.
 
-**Home.** `D/inference/mirror_tta.py`, called from `DetPatchRetinaUNet.predict_inner`.
+**Home.** `D/inference/mirror_tta.py`, called from `RetinaUNetInferer.predict_inner`.
 
 ## 6.3 Per-patch filtering
 
@@ -90,7 +90,7 @@ flowchart TB
 
 **det3d today.** The nnDetection ensembler fuses views from one checkpoint and returns every cluster that survives its final score threshold.
 
-**Home.** `DetPatchRetinaUNet.merge_tta_views` in `D/inference/patch.py`.
+**Home.** `RetinaUNetInferer.merge_tta_views` in `D/inference/patch.py`.
 
 ## 6.6 Parameter sweep
 
@@ -116,7 +116,7 @@ Starting from the current inference settings, `BoxSweeper` replays the saved pre
 
 **Primary papers.** Baumgartner et al. describe sequential validation-based selection in *nnDetection: A Self-configuring Method for Medical Object Detection* (MICCAI 2021, §2). Jaeger et al. introduce Weighted Box Clustering in *Retina U-Net: Embarrassingly Simple Exploitation of Segmentation Supervision for Medical Object Detection* (2020, §3.2). The exact candidate values above come from `BoxEnsemblerSelective.sweep_parameters` in the local nnDetection implementation. [nnDetection](https://arxiv.org/abs/2106.00817) · [Retina U-Net](https://arxiv.org/abs/1811.08661)
 
-**Home.** `NNDetInferer.merge_plan_stage` and `NNDetInferer.matching_merge_plan` in `D/inference/patch.py`.
+**Home.** `RetinaUNetNNDetInferer.merge_plan_stage` and `RetinaUNetNNDetInferer.matching_merge_plan` in `D/inference/patch.py`.
 
 ## 6.7 Fold ensemble
 

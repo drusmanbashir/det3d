@@ -12,7 +12,7 @@ import nndet.compat  # noqa: F401
 from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 from nndet.inference.transforms import get_tta_transforms
 
-from det3d.inference.patch import DetPatchRetinaUNet, NNDetInferer
+from det3d.inference.patch import RetinaUNetInferer, RetinaUNetNNDetInferer
 
 SHAPE = (24, 28, 20)
 OBJECT = (slice(8, 14), slice(10, 19), slice(5, 9))
@@ -40,7 +40,7 @@ class ToyNet(torch.nn.Module):  #AI
         }
 
 
-def make_inferer(num_tta, cls=DetPatchRetinaUNet):  #AI
+def make_inferer(num_tta, cls=RetinaUNetInferer):  #AI
     inf = cls.__new__(cls)
     inf.model = type("M", (), {"net": ToyNet()})()
     inf.mirror_axes = MIRROR_AXES_BY_TTA[num_tta]
@@ -134,7 +134,7 @@ def test_saved_mirror_predictions_are_unflipped_and_boxes_are_unchanged():
 def test_single_tile_identity_slot_applies_merge_settings():
     from det3d.geometry.nndet_boxes import from_nndet
 
-    inf = make_inferer(0, NNDetInferer)
+    inf = make_inferer(0, RetinaUNetNNDetInferer)
     inf.model.plan = {"patch_size": SHAPE}
     inf.model.eval = inf.model.net.eval
     inf.model.net.register_parameter("anchor", torch.nn.Parameter(torch.zeros(1)))

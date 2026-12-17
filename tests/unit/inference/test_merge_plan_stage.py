@@ -1,6 +1,6 @@
 """fran specs/run_refactor/inference_run.md "Merge plan" Acceptance 9, the stage end to end (CPU).
 
-The real NNDetInferer constructor, setup(), collect_states, nnDetection BoxSweeper and sweep on a tmp fold:
+The real RetinaUNetNNDetInferer constructor, setup(), collect_states, nnDetection BoxSweeper and sweep on a tmp fold:
 fran Project with a tmp cases.db, the dataset registry folder with images and lms, a stub network at the model
 boundary (one symmetric box per tile, so every mirror view agrees). An absent artifact runs the stage once and
 writes `inference_plans/last_whole-scan.json`; a second setup loads it; a changed checkpoint re-runs it; a fold
@@ -57,11 +57,11 @@ def stub_model(self):
     self.fabric = "stub"
 
 
-P.NNDetInferer.prepare_model = stub_model
+P.RetinaUNetNNDetInferer.prepare_model = stub_model
 '''
 
 SOURCE_CODE = '''
-P.NNDetInferer.create_and_set_preprocess_transforms = lambda self: setattr(
+P.RetinaUNetNNDetInferer.create_and_set_preprocess_transforms = lambda self: setattr(
     self, "preprocess_compose", LoadImaged(keys=["image"], ensure_channel_first=True))
 
 folder = Path(COMMON_PATHS["cold_storage_folder"]).parent / "lidc"
@@ -99,15 +99,15 @@ def save(epoch):
 
 
 def make_inferer():
-    inf = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt,
+    inf = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt,
                         mirror_axes=None if TTA else ())
     return inf
 '''
 
 SOURCE_SETUP_CODE = '''
 runs = []
-stage = P.NNDetInferer.merge_plan_stage
-P.NNDetInferer.merge_plan_stage = lambda self, mode="whole-scan": runs.append(mode) or stage(self, mode)
+stage = P.RetinaUNetNNDetInferer.merge_plan_stage
+P.RetinaUNetNNDetInferer.merge_plan_stage = lambda self, mode="whole-scan": runs.append(mode) or stage(self, mode)
 
 
 def setup():
@@ -126,7 +126,7 @@ out["first"] = dict(runs=len(runs), plan=str(artifact.relative_to(ckpt.parent)),
                     merge_iou=inf.inference_params()["model_iou"] == record["parameters"]["model_iou"])
 setup()
 out["second_runs"] = len(runs)
-P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=() if TTA else None).setup()
+P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=() if TTA else None).setup()
 out["other_mirror_runs"] = len(runs)
 sha = save(61)
 setup()
@@ -225,7 +225,7 @@ def check_tile(self, x):
 
 
 Net.inference_step = check_tile
-write_ground_truth = P.NNDetInferer.write_ground_truth
+write_ground_truth = P.RetinaUNetNNDetInferer.write_ground_truth
 
 
 def check_reference(case_id, records, properties, label_map, gt_dir):
@@ -235,8 +235,8 @@ def check_reference(case_id, records, properties, label_map, gt_dir):
     write_ground_truth(case_id, records, properties, label_map, gt_dir)
 
 
-P.NNDetInferer.write_ground_truth = staticmethod(check_reference)
-inf = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
+P.RetinaUNetNNDetInferer.write_ground_truth = staticmethod(check_reference)
+inf = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
 record = inf.merge_plan_stage(case_ids=["a", "b"])
 assert seen == [2.5, 3.5]
 assert record["case_ids"] == ["a", "b"]
@@ -250,7 +250,7 @@ assert saved["case_ids"] == ["a", "b"]
 assert saved["checkpoint_sha256"] == hashlib.sha256(ckpt.read_bytes()).hexdigest()
 assert not (artifact.parent / "last_whole-scan.json").exists()
 folder.rename(folder.with_name("moved"))
-other = P.NNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
+other = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
 other.merge_plan_stage()
 assert seen == [2.5, 3.5]
 '''

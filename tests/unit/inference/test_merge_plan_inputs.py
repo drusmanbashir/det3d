@@ -21,7 +21,7 @@ import torch
 from fran.managers.project import Project
 
 from det3d.inference import merge_plan
-from det3d.inference.patch import NNDetInferer
+from det3d.inference.patch import RetinaUNetNNDetInferer
 
 PLAN = {"datasources": "lidc", "remapping_source": [{1: 1, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2}], "fg_labels": [2]}
 
@@ -70,7 +70,7 @@ def test_missing_fold_data_raises(tmp_path, monkeypatch):
 
 def test_fit_rejects_unsupported_training_mode():
     """Fails when an unsupported training mode selects a sweep input."""
-    inf = NNDetInferer.__new__(NNDetInferer)
+    inf = RetinaUNetNNDetInferer.__new__(RetinaUNetNNDetInferer)
     inf.plan = {"mode": "patch"}
     with pytest.raises(ValueError, match="training mode 'patch'"):
         inf.merge_plan_stage()
@@ -94,8 +94,8 @@ def test_references(tmp_path):
 
 
 def collector(tmp_path, oom_at):
-    """NNDetInferer.collect_states with its predictor, case loader and GT writer stubbed."""
-    inf = NNDetInferer.__new__(NNDetInferer)
+    """RetinaUNetNNDetInferer.collect_states with its predictor, case loader and GT writer stubbed."""
+    inf = RetinaUNetNNDetInferer.__new__(RetinaUNetNNDetInferer)
     inf.run_name, inf.save_states = "RUN", None
     inf.inferer = SimpleNamespace(sw_batch_size=8)
     calls = []
