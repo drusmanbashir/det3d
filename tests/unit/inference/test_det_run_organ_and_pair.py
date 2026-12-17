@@ -5,7 +5,7 @@ loads) for the det3d CLIs' shared helpers and cascades.
 Defects (audit 2026-11-28): `det3d/run/inference/_infer_common.py:50` read `configs["mnemonic"]`, absent from most
 pinned checkpoints (KeyError); the det cascades checked the localiser pair only through fran's `infer()` resolver, so
 `infer_cascade.py` / `infer_det.py` built with a TSL localiser loaded checkpoints first. Unit rows: the real
-`resolve_localiser_labels` on synthetic pinned checkpoints (the TSL region table is a stub), and the real `DetSegBBoxCascadeInferer` /
+`resolve_localiser_labels` on synthetic pinned checkpoints (fran's resolver is a stub), and the real `DetSegBBoxCascadeInferer` /
 `DetBBoxCascadeInferer` constructors with counting stubs at fran's checkpoint loaders.
 
 best_runs.md Acceptance 10 (det part): both det cascades accept NVSEG-CT, prompt only the organ's labels and crop from
@@ -22,11 +22,11 @@ from test_organ_keep_det import run_case
 
 
 def test_labels_from_membership(tmp_path):
-    """RUN-D is listed under lung and its checkpoint has no mnemonic: the non-bones branch gives the TSL regions."""
+    """RUN-D is listed under lung and its checkpoint has no mnemonic: fran's resolver is asked for lung."""
     out = run_case(tmp_path, """
 from types import SimpleNamespace
 import det3d.run.inference._infer_common as IC
-IC.TotalSegmenterLabels = lambda: SimpleNamespace(label_region=[7, 8])  # its table reads the totalseg_meta dataset
+IC.resolve_localiser = lambda organ, run_w: SimpleNamespace(labels=[organ, run_w])
 write_run("RUN-N", plan("pn", "nodes", mode="source"))
 write_run("RUN-D", dict(plan("pd", "lidc"), fg_labels=[1, 2]), arch="retinaunet")
 path = Path(COMMON_PATHS["checkpoints_parent_folder"]) / "tproj" / "sub" / "RUN-D" / "checkpoints" / "last.ckpt"
@@ -36,7 +36,7 @@ torch.save(state, path)
 args = SimpleNamespace(run_w="RUN-N", run_p="RUN-D", localiser_labels=None, lung_localiser=False)
 out = dict(labels=IC.resolve_localiser_labels(args))
 """)
-    assert out == {"labels": [7, 8]}
+    assert out == {"labels": ["lung", "RUN-N"]}
 
 
 def test_unsupported_pair_raises_before_any_load(tmp_path):

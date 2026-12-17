@@ -84,7 +84,7 @@ if __name__ == "__main__":
         "--localiser-labels",
         nargs="+",
         default=None,
-        help="TotalSeg label ids for fg bbox; default label_region, or lung labels with --lung-localiser.",
+        help="Localiser label ids for fg bbox; default: the run's organ, or lung with --lung-localiser.",
     )
     parser.add_argument(
         "--lung-localiser",
