@@ -100,6 +100,8 @@ flowchart TB
 
 **How det3d fits the cascade plan.** The checkpoint identifies the detector and its validation fold. The numerical settings come from scoring its predictions against labelled cases. `DetBBoxCascadeInferer.fit_merge_plan` runs the localiser and detector on the validation crops once and saves the per-view predictions. It maps the reference boxes into the same crop grid. The 1 mm dust filter applies to components in the reference masks. Predicted box sizes are measured in model-grid voxels.
 
+After training, det3d reads `plan_train.mode` from the checkpoint and fits on the validation fold in the same input format used for training. Mode `lbd` uses the stored crops and their already remapped label maps to write `<ckpt stem>_cascade.json`. Mode `source` uses full CTs and remaps their dataset label maps to write `<ckpt stem>_whole-scan.json`. Both modes keep the checkpoint's `fg_labels` and apply the 1 mm dust rule to the references. The fit reuses a plan that matches the artifact mode, checkpoint SHA-256 and tile settings.
+
 Starting from the current inference settings, `BoxSweeper` replays the saved predictions for each candidate below. It keeps the value with the highest validation mean average precision before trying the next row. The metric is `mAP_IoU_0.10_0.50_0.05_MaxDet_100`. A stricter score or size cutoff can remove false positives, but losing real lesions can lower average precision.
 
 | Order | Parameter | Candidates and effect |

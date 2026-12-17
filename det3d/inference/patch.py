@@ -31,7 +31,7 @@ from fran.inference.helpers import (
 from fran.transforms.inferencetransforms import SqueezeListofListsd
 from fran.transforms.intensitytransforms import NormaliseClipd
 from monai.inferers import SlidingWindowInferer
-from monai.transforms import EnsureChannelFirstd, EnsureTyped, Orientationd, Spacingd, SpatialPadd
+from monai.transforms import Compose, EnsureChannelFirstd, EnsureTyped, Orientationd, Spacingd, SpatialPadd
 from monai.transforms.post.dictionary import Invertd
 from tqdm import tqdm
 from utilz.cprint import cprint
@@ -171,9 +171,14 @@ class DetPatchRetinaUNet(DetPatchInfererBase):
     def setup(self):
         super().setup()
         self.inferer.with_coord = True
-        self.tile_settings = self.model_manager.inference_tile_settings() | self.tile_overrides
         for key, value in self.tile_settings.items():
             setattr(self.model.net, key, value)
+
+    @property
+    def tile_settings(self):
+        defaults = self.model_manager.inference_tile_settings()
+        settings = defaults | self.tile_overrides
+        return settings
 
     def prepare_for_cascade(self):
         """Run each scan under the cascade's memory plan (tile batch and stitch device sized for this crop; an
@@ -573,10 +578,16 @@ class NNDetInferer(DetPatchRetinaUNet):
         points = apply_affine_row_points(corners, centre_transform) + 0.5
         return box_from_corner_points(points)
 
-    def prepare_case(self, case_id, image_path):
-        """Use the native NIfTI header and MONAI's traced, padded model grid."""
-        native = nib.load(image_path)
-        batch = self.preprocess_compose({"image": image_path, "case_id": case_id})
+    def prepare_case(self, case_id, image_path, preprocess):
+        """Keep the input affine before padding or resampling."""
+        data = {"image": image_path, "case_id": case_id}
+        if image_path.suffix == ".pt":
+            data = preprocess(data, end=1)
+            native = data["image"]
+            batch = preprocess(data, start=1)
+        else:
+            native = nib.load(image_path)
+            batch = preprocess(data)
         image = batch["image"].unsqueeze(0)
         image.meta["original_affine"] = native.affine
         image.meta["spatial_shape"] = native.shape
@@ -606,9 +617,8 @@ class NNDetInferer(DetPatchRetinaUNet):
         Path(temp.name).replace(folder / f"{case_id}_boxes_gt.npz")
 
     @torch.inference_mode()
-    def collect_states(self, cases, pred_dir, gt_dir, reference_dir, label_map):
-        """Collect states and GT for a mapping of case IDs to image paths after setup(). A case whose state and
-        GT exist is skipped; CUDA out of memory halves the tile batch and retries, at batch 1 it raises."""
+    def collect_states(self, cases, pred_dir, gt_dir, reference_dir, label_map, preprocess):
+        """Save states and references, skipping cases with both files."""
         from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 
         done = set(BoxEnsemblerSelective.get_case_ids(pred_dir))
@@ -618,7 +628,7 @@ class NNDetInferer(DetPatchRetinaUNet):
             for case_id, path in tqdm(cases.items(), unit="scan"):
                 if case_id in done and (Path(gt_dir) / f"{case_id}_boxes_gt.npz").is_file():
                     continue
-                batch = self.prepare_case(case_id, path)
+                batch = self.prepare_case(case_id, path, preprocess)
                 records = json.loads((Path(reference_dir) / f"{case_id}.json").read_text())["boxes"]
                 self.write_ground_truth(case_id, records, self.case_properties(batch), label_map, gt_dir)
                 self.predict_inner(batch)  # halves the tile batch on out of memory
@@ -626,36 +636,62 @@ class NNDetInferer(DetPatchRetinaUNet):
             self.save_states = previous
         self.check_cohort(cases, pred_dir, gt_dir)
 
-    def merge_plan_stage(self, mode="whole-scan"):
-        """Sweep the merge plan of this checkpoint on its validation fold and write `winners_path(mode)`.
-        Per-case states and references stay in `inference_plans/_stage/<stem>_<mode>/` until it succeeds."""
-        if mode != "whole-scan":
-            raise NotImplementedError(f"mode={mode!r}: only the whole-scan stage exists")
+    def merge_plan_stage(self, mode=None, case_ids=None):
+        """Fit on the checkpoint's training input by default, optionally restricting the validation cohort."""
+        if mode is None:
+            training_mode = self.plan["mode"]
+            modes = {"source": "whole-scan", "lbd": "cascade"}
+            if training_mode not in modes:
+                raise ValueError(f"Unsupported training mode {training_mode!r} for merge-plan fitting")
+            mode = modes[training_mode]
         path = self.winners_path(mode)
-        stage, cases, label_map = self.open_merge_stage(mode)
+        if path.is_file():
+            _, record = self.matching_merge_plan(
+                self.source_checkpoint, mode, self.tile_settings, self.checkpoint_sha256
+            )
+            if record is not None:
+                return record
+        stored_input = mode == "cascade"
+        stage, cases, label_map = self.open_merge_stage(mode, stored_input=stored_input, case_ids=case_ids)
+        super().setup()
+        preprocess = self.preprocess_compose
+        if stored_input:
+            transforms = self.preprocess_transforms_dict.copy()
+            transforms["Norm"] = NormaliseClipd.from_plan(
+                keys=["image"], plan=self.plan, detection_params=self.dataset_params, stored_plan=self.plan
+            )
+            keys = f"{DetPatchLBD.keys_preproc},Pad"
+            selected = self.tfms_from_dict(keys, transforms)
+            preprocess = Compose(selected)
         images = {case_id: case["image"] for case_id, case in cases.items()}
-        self.collect_states(images, stage / "states", stage / "gt", stage / "references", label_map)
-        record = self.sweep(images, stage / "states", stage / "gt", label_map, mode, DUSTING_THRESHOLD_MM)
+        states = stage / "states"
+        gt = stage / "gt"
+        references = stage / "references"
+        self.collect_states(images, states, gt, references, label_map, preprocess)
+        record = self.sweep(images, states, gt, label_map, mode, DUSTING_THRESHOLD_MM)
         shutil.rmtree(stage)
         cprint(f"{self.run_name}: merge-plan stage {path.name} done, tile batch {self.inferer.sw_batch_size}, "
                f"{record['metric']}={record['score']:.4f}", color="cyan")
         return record
 
-    def open_merge_stage(self, mode):
-        """Stage folder `inference_plans/_stage/<stem>_<mode>/` with the validation fold's native reference boxes.
-        A stage left by another checkpoint, tile filter or mirror axes is wiped. Returns (stage, cases, label_map)."""
+    def open_merge_stage(self, mode, stored_input=False, case_ids=None):
+        """Open or resume the stage with this cohort's native reference boxes."""
         path = self.winners_path(mode)
         fold = self.dataset_params["fold"]
         plan = self.params["configs"]["plan_train"]
         try:
-            cases = validation_cases(self.project, plan, fold)
+            cases = validation_cases(self.project, plan, fold, stored_input=stored_input, case_ids=case_ids)
         except FileNotFoundError as error:
             raise FileNotFoundError(f"{self.run_name}: merge plan {path} missing and validation data for fold {fold} "
                                     "not on this host; ship it with the checkpoint") from error
         stage = path.parent / "_stage" / path.stem
         owner = stage / "inputs.json"
+        mirror_axes = list(self.mirror_axes)
         inputs = dict(checkpoint_sha256=self.checkpoint_sha256, tile_settings=self.tile_settings,
-                      mirror_axes=list(self.mirror_axes))
+                      mirror_axes=mirror_axes)
+        if stored_input or case_ids is not None:
+            inputs["stored_input"] = stored_input
+            inputs["case_ids"] = sorted(cases)
         if stage.is_dir() and (not owner.is_file() or json.loads(owner.read_text()) != inputs):
             shutil.rmtree(stage)
         (stage / "references").mkdir(parents=True, exist_ok=True)
