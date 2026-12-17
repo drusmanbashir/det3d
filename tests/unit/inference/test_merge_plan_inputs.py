@@ -2,7 +2,7 @@
 
 Cases: `validation_cases` returns exactly `Project.get_train_val_case_ids(fold, datasources)` validation ids of a
 tmp fold database, nodule-free cases included, files from the dataset registry folder. References: one native
-voxel-edge box per connected component of each kept label after `remapping_source`. Tile batch: CUDA out of
+voxel-edge box per connected component of each kept label after source and bounded remapping. Tile batch: CUDA out of
 memory at 8 retries the case at 4; at 1 it raises; finished cases are skipped on a rerun.
 
 MUTATION: `nnz_allowed=False` in validation_cases -> the nodule-free case drops and test_cases_are_the_fold_ids reds.
@@ -91,6 +91,28 @@ def test_references(tmp_path):
     empty = tmp_path / "empty.nii.gz"
     nib.save(nib.Nifti1Image(np.where(lm == 1, 1, 0).astype(np.uint8), np.eye(4)), empty)
     assert merge_plan.reference_records(empty, PLAN["remapping_source"][0], PLAN["fg_labels"]) == []
+
+
+@pytest.mark.parametrize(("source", "bounded"), [
+    (None, [{5: 2, 6: 4}]),
+    ([{5: 2, 6: 4}], None),
+    ([{5: 3, 6: 5}], [{3: 2, 5: 4}]),
+], ids=["bounded-only", "source-only", "source-then-bounded"])
+def test_raw_references_follow_plan_remapping(tmp_path, monkeypatch, source, bounded):
+    project = fold_project(tmp_path, monkeypatch, [("lidc", "a", 0, 0)])
+    plan = dict(datasources="lidc", fg_labels=[2, 3, 4], remapping_source=source, remapping_lbd_rbd=bounded)
+    path = tmp_path / "lidc/lms/a.nii.gz"
+    lm = np.zeros((16, 4, 4), np.uint8)
+    lm[1:4, :, :] = 5
+    lm[6:9, :, :] = 6
+    lm[11:14, :, :] = 2
+    image = nib.Nifti1Image(lm, np.eye(4))
+    nib.save(image, path)
+    cases = merge_plan.validation_cases(project, plan, 0)
+    case = cases["a"]
+    records = merge_plan.reference_records(case["lm"], case["remapping"], plan["fg_labels"])
+    labels = [record["label"] for record in records]
+    assert sorted(labels) == [2, 2, 4]
 
 
 def collector(tmp_path, oom_at):
