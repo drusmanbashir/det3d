@@ -1,7 +1,7 @@
 """det3d mirror TTA follows fran's contract (mirror_axes, save_views, TTA_VIEWS_KEY) without changing its results.
 
 Goldens: tests/unit/inference/fixtures/tta_golden_59c3b80.npz, captured at det3d 59c3b80 (before the refactor) from
-DetPatchRetinaUNet.predict_inner on tta_toy (tied scores, position-sensitive seg) for inference_tta 0 / 4 / 8, plus
+RetinaUNetInferer.predict_inner on tta_toy (tied scores, position-sensitive seg) for inference_tta 0 / 4 / 8, plus
 that version's export_mirror_views output (views in nnDetection get_tta_transforms order).
 
 Rows: (a) merged boxes, scores, labels and stitched seg equal the golden for mirror axes () / (0, 1) / (0, 1, 2);
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from det3d.inference.patch import DetPatchRetinaUNet
+from det3d.inference.patch import RetinaUNetInferer
 from fran.inference.helpers import TTA_VIEWS_KEY, mirror_view_combos
 from tta_toy import SHAPE, ToyTieNet, volume
 
@@ -48,7 +48,7 @@ NNDET_ORDER = {4: [(), (0,), (1,), (0, 1)], 8: [(), (0,), (1,), (0, 1), (2,), (0
 
 
 def inferer(axes, save_views=False):  #AI
-    inf = DetPatchRetinaUNet.__new__(DetPatchRetinaUNet)
+    inf = RetinaUNetInferer.__new__(RetinaUNetInferer)
     inf.model = type("M", (), {"net": ToyTieNet()})()
     inf.model.eval = lambda: None
     inf.model.plan = {"patch_size": (12, 14, 10)}
@@ -88,8 +88,8 @@ def test_saved_views_in_fran_order(n):
 
 
 def test_checkpoint_mapping():
-    resolve = DetPatchRetinaUNet.resolve_mirror_axes
-    inf = DetPatchRetinaUNet.__new__(DetPatchRetinaUNet)
+    resolve = RetinaUNetInferer.resolve_mirror_axes
+    inf = RetinaUNetInferer.__new__(RetinaUNetInferer)
     assert resolve(inf, {"inference_tta": 8}) == (0, 1, 2)
     assert resolve(inf, {"inference_tta": 4}) == (0, 1)
     assert resolve(inf, {}) == () and resolve(inf, {"inference_tta": None}) == ()

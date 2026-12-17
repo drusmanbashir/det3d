@@ -2,7 +2,7 @@ from pathlib import Path
 
 import torch
 from det3d.inference.lbd_pt import load_lbd_pt_patch_data
-from det3d.inference.patch import DetPatchLBD
+from det3d.inference.patch import RetinaUNetInfererPT
 from det3d.inference.post import SaveDetOutputd
 from utilz.fileio import load_json
 from utilz.helpers import chunks
@@ -26,7 +26,7 @@ class DetLBDRunner:
     ):
         self.run_p = run_p
         self.pred_run_p = pred_run_p if pred_run_p is not None else f"{run_p}-lbd"
-        self.P = DetPatchLBD(
+        self.P = RetinaUNetInfererPT(
             run_name=run_p,
             project_title=project_title,
             devices=devices,

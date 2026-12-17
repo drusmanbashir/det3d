@@ -96,7 +96,7 @@ if __name__ == "__main__":
     source.add_argument("--dataset", nargs="+")
     source.add_argument(
         "--lbd-folder",
-        help="Pre-cropped LBD .pt folder; runs DetPatchLBD directly (no localiser).",
+        help="Pre-cropped LBD .pt folder; runs RetinaUNetInfererPT directly (no localiser).",
     )
     parser.add_argument(
         "--case-ids",

@@ -38,14 +38,14 @@ from utilz.cprint import cprint
 from utilz.stringz import ast_literal_eval
 
 
-class DetPatchInfererBase(BaseInferer):
+class _DetInferer(BaseInferer):
     """Det patch inference on localiser crops (or stored LBD crops when stored_input)."""
 
     sliding_window_class = SlidingWindowInferer  # detector box callbacks consume MONAI tile coordinates
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
     default_mirror_axes = ()
-    force_slots = False  # one identity ensembler slot without mirroring (NNDetInferer mirror_views=1)
+    force_slots = False  # one identity ensembler slot without mirroring (RetinaUNetNNDetInferer mirror_views=1)
 
     def window_count(self, padded):
         patch = np.asarray(self.inferer.roi_size)
@@ -142,7 +142,7 @@ class DetPatchInfererBase(BaseInferer):
         return channel_first(plain_tensor(batch["image"]).float().to(device))
 
 
-class DetPatchRetinaUNet(DetPatchInfererBase):
+class RetinaUNetInferer(_DetInferer):
     save_states = None
     default_mirror_axes = MIRROR_AXES_BY_TTA[8]
     tile_overrides = {}
@@ -503,10 +503,10 @@ def saved_tile_settings(configs):
     return settings
 
 
-class NNDetInferer(DetPatchRetinaUNet):
+class RetinaUNetNNDetInferer(RetinaUNetInferer):
     """Whole-scan Retina U-Net with nnDetection tile settings and replayable view slots."""
 
-    keys_preproc = DetPatchRetinaUNet.keys_preproc + ",Pad"
+    keys_preproc = RetinaUNetInferer.keys_preproc + ",Pad"
     target_metric = "mAP_IoU_0.10_0.50_0.05_MaxDet_100"
 
     def __init__(
@@ -605,7 +605,7 @@ class NNDetInferer(DetPatchRetinaUNet):
             label = record["label"]
             if label not in label_map:
                 raise ValueError(f"{case_id}: label={label}, label_map={label_map}")
-            boxes.append(NNDetInferer.transform_box(record["bbox_xyzxyz"], transform))
+            boxes.append(RetinaUNetNNDetInferer.transform_box(record["bbox_xyzxyz"], transform))
             classes.append(label_map[label])
         boxes = to_nndet(torch.as_tensor(np.asarray(boxes, dtype=np.float32).reshape(-1, 6)))
         folder = Path(gt_dir)
@@ -660,7 +660,7 @@ class NNDetInferer(DetPatchRetinaUNet):
             transforms["Norm"] = NormaliseClipd.from_plan(
                 keys=["image"], plan=self.plan, detection_params=self.dataset_params, stored_plan=self.plan
             )
-            keys = f"{DetPatchLBD.keys_preproc},Pad"
+            keys = f"{RetinaUNetInfererPT.keys_preproc},Pad"
             selected = self.tfms_from_dict(keys, transforms)
             preprocess = Compose(selected)
         images = {case_id: case["image"] for case_id, case in cases.items()}
@@ -812,7 +812,7 @@ class NNDetInferer(DetPatchRetinaUNet):
         return record
 
 
-class DetPatchRetinaNet(DetPatchInfererBase):
+class RetinaNetInferer(_DetInferer):
     arch_name = "RetinaNet"
     model_manager = RetinaNetManager
     keys_postproc = "Pack,SqL,InvPreBox"
@@ -854,7 +854,7 @@ class DetPatchRetinaNet(DetPatchInfererBase):
         return batch
 
 
-class DetPatchLBD(DetPatchRetinaUNet):
+class RetinaUNetInfererPT(RetinaUNetInferer):
     """Pre-spaced LBD .pt crops; patch post includes save when save=True."""
 
     keys_preproc = "L,E,Norm,Dtype"
@@ -913,7 +913,7 @@ if __name__ == "__main__":
 
 # %%
 # SECTION:-------------------- LIDC RetinaUNet nifti — 1 setup ----------------------------------------------------------
-    D = DetPatchRetinaUNet(
+    D = RetinaUNetInferer(
         run_name=run_p,
         project_title=project_title,
         devices=devices,

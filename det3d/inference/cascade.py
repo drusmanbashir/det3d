@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 from det3d.inference.markups import markup_paths
 from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM
-from det3d.inference.patch import DetPatchRetinaNet, DetPatchRetinaUNet, NNDetInferer
+from det3d.inference.patch import RetinaNetInferer, RetinaUNetInferer, RetinaUNetNNDetInferer
 from det3d.inference.post import BoxRd, Offd, SaveDetOutputd, det_output_paths
 from fran.inference import helpers
 from fran.inference.cascade import CascadeInferer as FranCascadeInferer
@@ -43,7 +43,7 @@ def decollate_image(img, batch_image):
 class DetBBoxCascadeInferer(FranCascadeInferer):
     """Localiser bbox → det patch → full-volume boxes (RetinaNet)."""
 
-    PatchInfererCls = DetPatchRetinaNet
+    PatchInfererCls = RetinaNetInferer
     build_kwargs = ("run_w", "run_p", "localiser_labels", "output", "save_localiser", "safe_mode", "devices", "save",
                     "project_title")
     keys_postproc = "SqL,Off,BoxR,Sav"
@@ -55,7 +55,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         from det3d.inference.mirror_tta import inference_tta
         from det3d.inference.patch import saved_tile_settings
 
-        if not issubclass(cls.PatchInfererCls, DetPatchRetinaUNet):
+        if not issubclass(cls.PatchInfererCls, RetinaUNetInferer):
             source = "postprocess" if "postprocess" in configs else "plan_train"
             lines = [f"{stage}.tta: 0 (default; checkpoint {inference_tta(configs)})"]
             lines += [f"{stage}.tile_{key}: {value} (saved: {source})" for key, value in saved_tile_settings(configs).items()]
@@ -64,7 +64,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         tile = cls.PatchInfererCls.model_manager.inference_tile_settings()
         lines = [f"{stage}.tta: {2 ** len(axes)} (default; mirror_axes {axes})"]
         lines += [f"{stage}.tile_{key}: {value} (nnDetection default)" for key, value in tile.items()]
-        merge, record = NNDetInferer.matching_merge_plan(ckpt, "cascade", tile, digest)
+        merge, record = RetinaUNetNNDetInferer.matching_merge_plan(ckpt, "cascade", tile, digest)
         if record is None:
             lines.append(f"{stage}.merge: {merge.name} missing or stale (the cascade fits it on the first run)")
             return lines, []
@@ -143,7 +143,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
 
     def setup_patch_inferer(self):
         ckpt = pinned_checkpoint(self.run_p)
-        supports_nn_merge = issubclass(self.PatchInfererCls, DetPatchRetinaUNet)
+        supports_nn_merge = issubclass(self.PatchInfererCls, RetinaUNetInferer)
         axes = self.mirror_axes
         if supports_nn_merge and axes is None:
             axes = self.PatchInfererCls.default_mirror_axes
@@ -167,7 +167,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
             return self.PatchInfererCls(**settings, mirror_axes=axes)
         if not supports_nn_merge:
             raise ValueError("Fitted nnDetection box merging requires Retina U-Net")
-        return NNDetInferer(
+        return RetinaUNetNNDetInferer(
             **settings,
             fit_merge_plan=False,
             merge_mode="cascade",
@@ -287,7 +287,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
 class DetSegBBoxCascadeInferer(DetBBoxCascadeInferer):
     """Localiser bbox → RetinaUNet patch → full-volume seg + boxes."""
 
-    PatchInfererCls = DetPatchRetinaUNet
+    PatchInfererCls = RetinaUNetInferer
     keys_postproc = "SqL,MR,Int,W,F,R,Off,BoxR,Sav"
     keys_postproc_safe = "SqL,MR,W,F,R,Off,BoxR,Sav"
     write_seg = True

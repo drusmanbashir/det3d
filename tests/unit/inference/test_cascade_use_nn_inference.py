@@ -3,7 +3,7 @@ True); an explicit argument overrides it. The RetinaNet cascade never reads it. 
 import pytest
 
 import det3d.inference.cascade as cascade
-from det3d.inference.patch import DetPatchRetinaNet, DetPatchRetinaUNet
+from det3d.inference.patch import RetinaNetInferer, RetinaUNetInferer
 
 
 class Built:
@@ -15,17 +15,17 @@ class StubNNDet(Built):
     pass
 
 
-class StubRetinaUNet(Built, DetPatchRetinaUNet):
+class StubRetinaUNet(Built, RetinaUNetInferer):
     pass
 
 
-class StubRetinaNet(Built, DetPatchRetinaNet):
+class StubRetinaNet(Built, RetinaNetInferer):
     pass
 
 
 def _inferer(cls, patch_cls, plan_train, use_nn_inference, monkeypatch):
     monkeypatch.setattr(cascade, "pinned_checkpoint", lambda run: f"/ckpt/{run}.ckpt")
-    monkeypatch.setattr(cascade, "NNDetInferer", StubNNDet)
+    monkeypatch.setattr(cascade, "RetinaUNetNNDetInferer", StubNNDet)
     inf = cls.__new__(cls)
     inf.PatchInfererCls = patch_cls
     inf.use_nn_inference = use_nn_inference
