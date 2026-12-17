@@ -32,6 +32,7 @@ from fran.transforms.intensitytransforms import NormaliseClipd
 from monai.inferers import SlidingWindowInferer
 from monai.transforms import Compose, EnsureChannelFirstd, EnsureTyped, Orientationd, Spacingd, SpatialPadd
 from monai.transforms.post.dictionary import Invertd
+from nndet.inference.detection import wbc_nms_no_label_ensemble
 from tqdm import tqdm
 from utilz.cprint import cprint
 from utilz.stringz import ast_literal_eval
@@ -564,6 +565,8 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
 
     def inference_params(self):
         params = super().inference_params()
+        if len(self.plan["fg_labels"]) > 1:
+            params["ensemble_nms_fn"] = wbc_nms_no_label_ensemble
         params.update(self.merge_settings)
         return params
 
@@ -797,6 +800,8 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         if record is None:
             raise ValueError(f"{path}: merge plan missing or stale for this checkpoint and tile filter")
         defaults, grid = BoxEnsemblerSelective.sweep_parameters()
+        if len(self.plan["fg_labels"]) > 1:
+            grid["ensemble_nms_fn"] = [defaults["ensemble_nms_fn"], wbc_nms_no_label_ensemble]
         params = record["parameters"].copy()
         if params.keys() != defaults.keys():
             raise ValueError(f"{path}: parameters={sorted(params)}, expected {sorted(defaults)}")

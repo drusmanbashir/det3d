@@ -49,6 +49,7 @@ def make_inferer(num_tta, cls=RetinaUNetInferer):  #AI
     net.register_parameter("anchor", torch.nn.Parameter(torch.zeros(1)))
     inf.model = SimpleNamespace(net=net, plan={"patch_size": SHAPE}, eval=net.eval)
     if cls is RetinaUNetNNDetInferer:
+        inf.plan = {"fg_labels": [1]}
         inf.merge_settings = {}
     inf.mirror_axes = MIRROR_AXES_BY_TTA[num_tta]
     inf.save_views = False

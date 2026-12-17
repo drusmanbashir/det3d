@@ -88,9 +88,9 @@ flowchart TB
 
 **Rationale.** Weighted Box Clustering was proposed because predictions from tiling, test-time augmentation and ensembling need consolidating, and the prior knowledge about the expected number of predictions at a position "is used to down-weight" the score for views that "did not contribute at least one box to the cluster" (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Sec. 3.2); nnDetection adopts it (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). In one 2D lung-CT example with 100 box predictions from 4 mirror settings and 5 epochs, WBC left one false positive, whereas NMS left several with scores as high as 83% (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Fig. 4). No other ablation of WBC against NMS was found.
 
-**det3d today.** The nnDetection ensembler fuses views from one checkpoint and returns every cluster that survives its final score threshold.
+**det3d today.** The nnDetection ensembler fuses views from one checkpoint. By default, one foreground label uses `batched_wbc_ensemble`. Multiple foreground labels use `wbc_nms_no_label_ensemble`, which clusters within each class, then suppresses overlapping boxes regardless of class. The surviving box keeps its own score and label. Fitted plans use the recorded merge function.
 
-**Home.** `RetinaUNetInferer.merge_tta_views` in `D/inference/patch.py`.
+**Home.** `RetinaUNetNNDetInferer.merge_tta_views` in `D/inference/patch.py`.
 
 ## 6.6 Parameter sweep
 

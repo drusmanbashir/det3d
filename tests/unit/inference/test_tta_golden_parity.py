@@ -51,6 +51,7 @@ def inferer(axes, save_views=False):  #AI
     cls = RetinaUNetNNDetInferer if axes else RetinaUNetInferer
     inf = cls.__new__(cls)
     if axes:
+        inf.plan = {"fg_labels": [1]}
         inf.merge_settings = {}
     inf.model = type("M", (), {"net": ToyTieNet()})()
     inf.model.eval = lambda: None
