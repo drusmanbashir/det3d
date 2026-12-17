@@ -1,4 +1,4 @@
-from fran.configs.helpers import is_unspecified
+from fran.configs.helpers import is_excel_None, is_unspecified
 from fran.configs.parser import ConfigMaker
 from fran.configs.workbook import apply_finetuning, open_config_workbook
 
@@ -81,8 +81,11 @@ class ConfigMakerDet(ConfigMaker):
         return configs
 
     def read_plan(self, plan_id, descendants=()):
+        """Blank or absent plans.use_nn_inference means True (nnDetection box merging for Retina U-Net)."""
         plan = super().read_plan(plan_id, descendants)
         plan["det_lbd"] = True
+        use_nn = plan.get("use_nn_inference")
+        plan["use_nn_inference"] = True if is_excel_None(use_nn) else bool(use_nn)
         return plan
 
 # %%

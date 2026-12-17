@@ -91,8 +91,9 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         use_nn_inference=None,
     ):
         """Retina U-Net merges boxes with nnDetection's ensembler and the checkpoint's cascade merge plan, which
-        `run` fits on the validation fold's localiser crops when it is missing or stale. use_nn_inference=False
-        keeps det3d's plain tile merge. Mirror axes are independent. Empty axes use the original view."""
+        `run` fits on the validation fold's localiser crops when it is missing or stale. use_nn_inference=None
+        takes the checkpoint's plan_train.use_nn_inference (absent: True); False keeps det3d's plain tile merge.
+        Mirror axes are independent. Empty axes use the original view."""
         self.use_nn_inference = use_nn_inference
         super().__init__(
             run_w,
@@ -147,7 +148,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         if supports_nn_merge and axes is None:
             axes = self.PatchInfererCls.default_mirror_axes
         if self.use_nn_inference is None:
-            self.use_nn_inference = supports_nn_merge
+            self.use_nn_inference = False
 
         settings = dict(
             run_name=self.run_p,
@@ -290,6 +291,12 @@ class DetSegBBoxCascadeInferer(DetBBoxCascadeInferer):
     keys_postproc = "SqL,MR,Int,W,F,R,Off,BoxR,Sav"
     keys_postproc_safe = "SqL,MR,W,F,R,Off,BoxR,Sav"
     write_seg = True
+
+    def setup_patch_inferer(self):
+        if self.use_nn_inference is None:
+            plan = self.params["configs"]["plan_train"]
+            self.use_nn_inference = plan.get("use_nn_inference", True)
+        return super().setup_patch_inferer()
 
     def final_path(self, image) -> Path:
         return helpers.final_prediction_path(self.output_folder, image)
