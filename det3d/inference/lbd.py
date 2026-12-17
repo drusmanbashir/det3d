@@ -3,7 +3,7 @@ from pathlib import Path
 import torch
 from det3d.inference.lbd_pt import load_lbd_pt_patch_data
 from det3d.inference.patch import RetinaUNetInfererPT
-from det3d.inference.post import SaveDetOutputd
+from fran.inference.cascade import img_bbox_collated
 from utilz.fileio import load_json
 from utilz.helpers import chunks
 from utilz.listify import listify
@@ -37,6 +37,7 @@ class DetLBDRunner:
             save=save,
         )
         self.predictions_folder = self.P.project.predictions_folder
+        self.P.output = self.output_folder
 
     @property
     def output_folder(self):
@@ -44,17 +45,11 @@ class DetLBDRunner:
 
     def process_sublist(self, pt_paths):
         self.P.create_postprocess_transforms(None)
-        self.P.postprocess_transforms_dict["Sav"] = SaveDetOutputd(
-            output_dir=self.output_folder,
-            run_w="",
-            run_p=self.run_p,
-            write_seg=True,
-        )
         self.P.set_postprocess_tfms_keys()
         self.P.set_postprocess_transforms()
         data = load_lbd_pt_patch_data(pt_paths)
         self.P.setup()
-        self.P.prepare_data(data=data)
+        self.P.prepare_data(data=data, collate_fn=img_bbox_collated)
         outputs = []
         for source, batch in zip(pt_paths, self.P.predict()):
             batch["source_image"] = str(source)

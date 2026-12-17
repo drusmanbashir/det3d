@@ -30,6 +30,7 @@ import nibabel as nib, numpy as np
 from pathlib import Path
 from types import SimpleNamespace
 from monai.transforms import LoadImaged
+from fran.inference.base import BaseInferer
 from fran.managers.project import Project
 from fran.trainers.helpers import run_checkpoints
 from fran.utils.common import COMMON_PATHS
@@ -57,7 +58,7 @@ def stub_model(self):
     self.fabric = "stub"
 
 
-P.RetinaUNetNNDetInferer.prepare_model = stub_model
+BaseInferer.prepare_model = stub_model
 '''
 
 SOURCE_CODE = '''

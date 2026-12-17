@@ -4,6 +4,9 @@ MUTATION: pool the views into one weighted NMS (the old merge_tile_boxes path) a
 CONTROL: TTA off still equals merge_tile_boxes on the single view.
 """
 
+from contextlib import nullcontext
+from types import SimpleNamespace
+
 from det3d.inference.mirror_tta import MIRROR_AXES_BY_TTA
 import pytest
 import torch
@@ -42,7 +45,11 @@ class ToyNet(torch.nn.Module):  #AI
 
 def make_inferer(num_tta, cls=RetinaUNetInferer):  #AI
     inf = cls.__new__(cls)
-    inf.model = type("M", (), {"net": ToyNet()})()
+    net = ToyNet()
+    net.register_parameter("anchor", torch.nn.Parameter(torch.zeros(1)))
+    inf.model = SimpleNamespace(net=net, plan={"patch_size": SHAPE}, eval=net.eval)
+    if cls is RetinaUNetNNDetInferer:
+        inf.merge_settings = {}
     inf.mirror_axes = MIRROR_AXES_BY_TTA[num_tta]
     inf.save_views = False
     spatial = tuple(slice(0, s) for s in SHAPE)
@@ -75,8 +82,8 @@ def test_tta_on_matches_nndet_ensembler():  #AI
     from det3d.geometry.nndet_boxes import from_nndet
 
     vol = volume()
-    inf = make_inferer(8)
-    _, boxes, scores, labels = inf.run_swi(vol)
+    inf = make_inferer(8, RetinaUNetNNDetInferer)
+    _, boxes, scores, labels = inf.run_swi(vol, {"image": vol})
     ref_b, ref_s, ref_l = reference(vol, inf.inference_params())
     assert torch.equal(boxes, from_nndet(ref_b))
     assert torch.equal(scores, ref_s)
@@ -87,7 +94,7 @@ def test_tta_on_matches_nndet_ensembler():  #AI
 def test_tta_off_unchanged():  #AI
     vol = volume()
     inf = make_inferer(0)
-    _, boxes, scores, labels = inf.run_swi(vol)
+    _, boxes, scores, labels = inf.run_swi(vol, {"image": vol})
     pred = ToyNet().inference_step(vol)
     acc = [{
         "boxes": pred["pred_boxes"][0],
@@ -95,17 +102,13 @@ def test_tta_off_unchanged():  #AI
         "labels": pred["pred_labels"][0],
         "weights": inf.box_tile_weight(pred["pred_boxes"][0], SHAPE),
     }]
-    inf.model.net.parameters = lambda: iter([torch.zeros(1)])
     exp_b, exp_s, exp_l = inf.merge_tile_boxes(acc, SHAPE)
     assert torch.equal(boxes, exp_b) and torch.equal(scores, exp_s) and torch.equal(labels, exp_l)
 
 
 def test_saved_mirror_predictions_are_unflipped_and_boxes_are_unchanged():
     vol = volume()
-    inf = make_inferer(4)
-    inf.model.eval = lambda: None
-    inf.model.plan = {"patch_size": SHAPE}
-    inf.model.net.parameters = lambda: iter([torch.zeros(1)])
+    inf = make_inferer(4, RetinaUNetNNDetInferer)
     inf.image_on_model_device = lambda batch, device: vol[0]
     original_step = inf.model.net.inference_step
 
@@ -135,18 +138,59 @@ def test_single_tile_identity_slot_applies_merge_settings():
     from det3d.geometry.nndet_boxes import from_nndet
 
     inf = make_inferer(0, RetinaUNetNNDetInferer)
-    inf.model.plan = {"patch_size": SHAPE}
-    inf.model.eval = inf.model.net.eval
-    inf.model.net.register_parameter("anchor", torch.nn.Parameter(torch.zeros(1)))
     inf.merge_settings = {"model_score_thresh": 0.8}
     vol = volume()
+    raw = inf.model.net.inference_step(vol)
 
-    raw = inf.predict_inner({"image": vol})["raw_pred"]
-    torch.testing.assert_close(raw["pred_scores"][0], torch.tensor([0.9, 0.4]))
-
-    inf.force_slots = True  # mirror_views=1 requests a single identity slot
     result = inf.predict_inner({"image": vol})
     assert "merged_boxes" in result, "one identity slot bypassed fitted box merging"
     torch.testing.assert_close(result["merged_boxes"], from_nndet(raw["pred_boxes"][0][:1]))
     torch.testing.assert_close(result["merged_scores"], torch.tensor([0.9]))
     torch.testing.assert_close(result["stitched_seg"], vol)
+
+
+@pytest.mark.parametrize("kwargs", [{"mirror_axes": (0, 1)}, {"save_views": True}])
+def test_plain_inferer_rejects_mirrors_and_saved_views(kwargs):
+    with pytest.raises(ValueError, match="RetinaUNetNNDetInferer"):
+        RetinaUNetInferer("stub", **kwargs)
+
+
+@pytest.mark.parametrize("planned", [False, True])
+def test_oom_retry_starts_with_a_fresh_merge(monkeypatch, planned):
+    inf = make_inferer(0)
+    inf.run_name = "stub"
+    inf.gpu = torch.device("cpu")
+    vol = volume()
+    original_inferer = inf.inferer
+
+    class FailAfterFirstTile:
+        sw_batch_size = 2
+        device = torch.device("cpu")
+
+        def __call__(self, inputs, network, device=None):
+            seg = original_inferer(inputs, network, device)
+            if self.sw_batch_size == 2:
+                raise torch.cuda.OutOfMemoryError("stub")
+            return seg
+
+    inf.inferer = FailAfterFirstTile()
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    if planned:
+        inf.prepare_for_cascade()
+        inf.memory_plan = lambda image: (2, inf.gpu, 0)
+        inf.log_memory = lambda *args: None
+        monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda device: None)
+        monkeypatch.setattr(torch.cuda, "device", lambda device: nullcontext())
+    finish_merge = inf.finish_merge
+    sizes = []
+
+    def record_merge(merge, spatial, seg, batch):
+        sizes.append(len(merge))
+        return finish_merge(merge, spatial, seg, batch)
+
+    inf.finish_merge = record_merge
+    seg, boxes, scores, labels = inf.run_swi_fitting(vol, {"image": vol})
+    assert sizes == [1]
+    assert inf.inferer.sw_batch_size == (2 if planned else 1)
+    assert torch.equal(seg, vol)
+    assert len(boxes) == len(scores) == len(labels) > 0

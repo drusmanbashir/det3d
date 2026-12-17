@@ -11,7 +11,9 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
+import torch
 import yaml
 
 FRAN_ROOT = Path(importlib.util.find_spec("fran").submodule_search_locations[0]).parent
@@ -56,8 +58,8 @@ def stub_model(self):
     self.fabric = "stub"
 
 
+B.BaseInferer.prepare_model = stub_model
 for cls in (P.RetinaUNetNNDetInferer, P.RetinaNetInferer):
-    cls.prepare_model = stub_model
     cls.create_and_set_preprocess_transforms = lambda self: None  # image transforms play no part in the settings
 root = Path(COMMON_PATHS["checkpoints_parent_folder"]) / "lidc" / "det3d"
 
@@ -134,7 +136,7 @@ write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_
 inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc")
 inf.setup()
 net = inf.model.net
-explicit = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_views=8)
+explicit = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_axes=(0, 1, 2))
 emit(dict(effective(inf), explicit_tta=explicit.num_tta,
           score=kept(net, [cube(0), cube(100), cube(150)], [0, 0.019, 0.021]),
           nms_below=kept(net, [cube(0), cube(2.6)], [0.9, 0.8]), nms_above=kept(net, [cube(0), cube(2)], [0.9, 0.8]),
@@ -256,3 +258,31 @@ emit(dict(overlap=call["overlap"], tiles=call["sw_batch_size"], roi=list(call["r
     out = run_case(tmp_path, code)
     assert [out["overlap"], out["tiles"]] == out["inferer"]
     assert (out["overlap"], out["roi"]) == (0.4, [16, 16, 8])
+
+
+
+def test_prepare_model_reapplies_tile_settings_after_reload(monkeypatch):
+    from det3d.inference.patch import RetinaUNetInferer
+    from fran.inference.base import BaseInferer
+
+    inf = RetinaUNetInferer.__new__(RetinaUNetInferer)
+    inf.inferer = SimpleNamespace(with_coord=False, overlap=0.25, sw_batch_size=3)
+    inf.tile_overrides = {"score_thresh": 0.25}
+
+    def load_stub(self):
+        self.model = SimpleNamespace(net=torch.nn.Identity())
+        self.fabric = object()
+
+    monkeypatch.setattr(BaseInferer, "prepare_model", load_stub)
+    expected = inf.tile_settings
+    inf.prepare_model()
+    first = inf.model.net
+    first.score_thresh = -1
+    del inf.model
+    inf.prepare_model()
+    second = inf.model.net
+
+    assert second is not first
+    assert vars(second).items() >= expected.items()
+    assert inf.inferer.with_coord
+    assert (inf.inferer.overlap, inf.inferer.sw_batch_size) == (0.25, 3)

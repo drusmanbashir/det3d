@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from det3d.inference.patch import RetinaUNetInferer
+from det3d.inference.patch import RetinaUNetInferer, RetinaUNetNNDetInferer
 from fran.inference.helpers import TTA_VIEWS_KEY, mirror_view_combos
 from tta_toy import SHAPE, ToyTieNet, volume
 
@@ -48,7 +48,10 @@ NNDET_ORDER = {4: [(), (0,), (1,), (0, 1)], 8: [(), (0,), (1,), (0, 1), (2,), (0
 
 
 def inferer(axes, save_views=False):  #AI
-    inf = RetinaUNetInferer.__new__(RetinaUNetInferer)
+    cls = RetinaUNetNNDetInferer if axes else RetinaUNetInferer
+    inf = cls.__new__(cls)
+    if axes:
+        inf.merge_settings = {}
     inf.model = type("M", (), {"net": ToyTieNet()})()
     inf.model.eval = lambda: None
     inf.model.plan = {"patch_size": (12, 14, 10)}
@@ -88,8 +91,8 @@ def test_saved_views_in_fran_order(n):
 
 
 def test_checkpoint_mapping():
-    resolve = RetinaUNetInferer.resolve_mirror_axes
-    inf = RetinaUNetInferer.__new__(RetinaUNetInferer)
+    resolve = RetinaUNetNNDetInferer.resolve_mirror_axes
+    inf = RetinaUNetNNDetInferer.__new__(RetinaUNetNNDetInferer)
     assert resolve(inf, {"inference_tta": 8}) == (0, 1, 2)
     assert resolve(inf, {"inference_tta": 4}) == (0, 1)
     assert resolve(inf, {}) == () and resolve(inf, {"inference_tta": None}) == ()

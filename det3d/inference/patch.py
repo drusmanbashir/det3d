@@ -3,7 +3,7 @@ import os
 import shutil
 import subprocess
 from collections import Counter
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from types import SimpleNamespace
@@ -13,7 +13,7 @@ import numpy as np
 import torch
 from det3d.geometry.nndet_boxes import from_nndet, offset_nndet_xyxyzz_boxes, to_nndet
 from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM, reference_records, validation_cases
-from det3d.inference.mirror_tta import MIRROR_AXES_BY_TTA
+from det3d.inference.mirror_tta import resolve_mirror_axes, tta_count
 from det3d.inference.transforms import LoadInferImaged
 from det3d.managers.retinanet import RetinaNetManager
 from det3d.managers.retinaunet import RetinaUNetManager
@@ -23,7 +23,6 @@ from fran.inference.cascade import img_bbox_collated
 from fran.inference.helpers import (
     TTA_VIEWS_KEY,
     channel_first,
-    mirror_axes_from_params,
     mirror_view_combos,
     mirror_view_name,
     sha256,
@@ -45,18 +44,8 @@ class _DetInferer(BaseInferer):
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
     default_mirror_axes = ()
-    force_slots = False  # one identity ensembler slot without mirroring (RetinaUNetNNDetInferer mirror_views=1)
-
-    def window_count(self, padded):
-        patch = np.asarray(self.inferer.roi_size)
-        step = np.maximum(1, (patch * (1 - np.asarray(self.inferer.overlap))).astype(int))
-        return int(np.prod(1 + (padded - patch + step - 1) // step))
-
-    def resolve_mirror_axes(self, dataset_params):
-        """fran hook: the run's saved mirror axes (`det3d.inference.mirror_tta.resolve_mirror_axes`)."""
-        from det3d.inference.mirror_tta import resolve_mirror_axes
-
-        return resolve_mirror_axes(dataset_params)
+    model_manager = None
+    keys_preproc = "L,E,S,O,Norm,Dtype"
 
     def view_names(self):
         """Names of the kept mirror views in fran order; [] when views are not kept."""
@@ -67,15 +56,6 @@ class _DetInferer(BaseInferer):
         from det3d.inference.post import view_box_keys
 
         return ["pred_box", *[view_box_keys(name)[0] for name in self.view_names()]]
-
-    @property
-    def num_tta(self):
-        """nnDetection view count of self.mirror_axes (the ensembler slots and get_tta_transforms follow it)."""
-        from det3d.inference.mirror_tta import tta_count
-
-        return tta_count(self.mirror_axes)
-    model_manager = None
-    keys_preproc = "L,E,S,O,Norm,Dtype"
 
     def __init__(
         self,
@@ -88,11 +68,13 @@ class _DetInferer(BaseInferer):
         params=None,
         ckpt=None,
         debug=False,
-        save_states=None,
         mirror_axes=None,
+        save_views=False,
         **kwargs,
     ):
-        self.save_states = save_states
+        axes = self.default_mirror_axes if mirror_axes is None else mirror_axes
+        axes = tuple(axes)
+        self.validate_mirrors(axes, save_views)
         cprint(f"Setting up {self.arch_name} Det patch inference", color="red", bold=True)
         super().__init__(
             run_name=run_name,
@@ -108,9 +90,14 @@ class _DetInferer(BaseInferer):
             keys_preproc=self.keys_preproc,
             keys_postproc=self.keys_postproc,
             model_manager=self.model_manager,
-            mirror_axes=self.default_mirror_axes if mirror_axes is None else mirror_axes,
+            mirror_axes=axes,
+            save_views=save_views,
             **kwargs,
         )
+
+    def validate_mirrors(self, axes, save_views):
+        if axes:
+            raise ValueError(f"{self.arch_name} inference runs no mirror TTA, got mirror_axes {axes}")
 
     def create_preprocess_transforms(self):
         plan = self.params["configs"]["plan_train"]
@@ -143,11 +130,8 @@ class _DetInferer(BaseInferer):
 
 
 class RetinaUNetInferer(_DetInferer):
-    save_states = None
-    default_mirror_axes = MIRROR_AXES_BY_TTA[8]
     tile_overrides = {}
     arch_name = "RetinaUNet"
-    view_score_kind = "probabilities"  # nnDetection pred_seg is the segmenter's softmax
     model_manager = RetinaUNetManager
     keys_postproc = "Pack,SqL,InvP,Lab,InvPreBox"
 
@@ -168,10 +152,15 @@ class RetinaUNetInferer(_DetInferer):
         }
         self.bind_transforms(self.postprocess_transforms_dict)
 
-    def setup(self):
-        super().setup()
+    def validate_mirrors(self, axes, save_views):
+        if axes or save_views:
+            raise ValueError("Mirror axes and save_views require RetinaUNetNNDetInferer")
+
+    def prepare_model(self):
+        super().prepare_model()
         self.inferer.with_coord = True
-        for key, value in self.tile_settings.items():
+        settings = self.tile_settings
+        for key, value in settings.items():
             setattr(self.model.net, key, value)
 
     @property
@@ -181,15 +170,22 @@ class RetinaUNetInferer(_DetInferer):
         return settings
 
     def prepare_for_cascade(self):
-        """Run each scan under the cascade's memory plan (tile batch and stitch device sized for this crop; an
-        out-of-memory retries once with one tile stitched on CPU); run_swi drops its own box state on every exit."""
         self.uses_memory_plan = True
-        scan = self.run_swi
 
-        def planned(image, properties=None):
-            return self.run_with_memory_plan(image, lambda volume: scan(volume, properties))
-
-        self.run_swi = planned
+    def window_count(self, padded):
+        patch = np.asarray(self.inferer.roi_size)
+        overlap = np.asarray(self.inferer.overlap)
+        stride_fraction = 1 - overlap
+        stride = patch * stride_fraction
+        stride = stride.astype(int)
+        step = np.maximum(1, stride)
+        remaining = padded - patch
+        rounded = remaining + step
+        rounded = rounded - 1
+        extra_tiles = rounded // step
+        tiles = 1 + extra_tiles
+        count = np.prod(tiles)
+        return int(count)
 
     def model_tile_terms(self, image, patch, voxels, window):
         """Retina U-Net bytes of one tile under native CUDA autocast (det3d calls inference_step outside Fabric):
@@ -199,7 +195,7 @@ class RetinaUNetInferer(_DetInferer):
         classes = detector.segmenter.seg_classes
         logit = voxels * classes * 4  # autocast softmax returns float32
         features = self.detector_network_memory(detector, patch, torch.get_autocast_dtype("cuda"))
-        views = max(1, self.num_tta)
+        views = 2 ** len(self.mirror_axes)
         tile = window + max(features + (views - 1) * logit, (2 * views + 1) * logit)
         if self.keeps_views:
             logit *= views + 1
@@ -228,9 +224,6 @@ class RetinaUNetInferer(_DetInferer):
         spatial = unravel_entry[2:]
         return [int(spatial[0].start), int(spatial[1].start), int(spatial[2].start)]
 
-    def offset_boxes(self, boxes, origin):
-        return offset_nndet_xyxyzz_boxes(boxes, origin)
-
     def box_tile_weight(self, boxes, tile_size):
         import nndet.compat  # noqa: F401
         from nndet.core.boxes.ops import box_center
@@ -238,18 +231,6 @@ class RetinaUNetInferer(_DetInferer):
 
         centers = box_center(boxes) if boxes.numel() else boxes
         return BoxEnsemblerSelective._get_box_in_tile_weight(centers, tile_size)
-
-    def clip_boxes_xyzxyz(self, boxes, spatial):
-        if boxes.numel() == 0:
-            return boxes
-        out = boxes.clone()
-        out[:, 0] = out[:, 0].clamp(0, spatial[0])
-        out[:, 1] = out[:, 1].clamp(0, spatial[1])
-        out[:, 2] = out[:, 2].clamp(0, spatial[2])
-        out[:, 3] = out[:, 3].clamp(0, spatial[0])
-        out[:, 4] = out[:, 4].clamp(0, spatial[1])
-        out[:, 5] = out[:, 5].clamp(0, spatial[2])
-        return out
 
     def filter_boxes(self, boxes, probs, labels, weights, spatial):
         import nndet.compat  # noqa: F401
@@ -310,41 +291,192 @@ class RetinaUNetInferer(_DetInferer):
             pred = self.model.net.inference_step(x)
         return pred
 
-    def swi_predictor(self, win_data, unravel_slice):
-        """Predict every mirror view (self.mirror_axes, nnDetection order); the seg is the mean over views.
-        With TTA, or when saving states, each view goes to its own nnDetection BoxEnsemblerSelective model slot
-        (TTA 0: the identity view in one slot); otherwise boxes are tile-weighted into one pool."""
+    def start_merge(self, batch, spatial):
+        return []
+
+    def swi_predictor(self, win_data, unravel_slice, *, merge):
+        device_type = win_data.device.type
+        mixed_precision = device_type == "cuda"
+        with torch.autocast(device_type, enabled=mixed_precision):
+            pred = self.model.net.inference_step(win_data)
+        tile_size = tuple(win_data.shape[-3:])
+        for i, entry in enumerate(unravel_slice):
+            boxes = pred["pred_boxes"][i].detach()
+            scores = pred["pred_scores"][i].detach()
+            labels = pred["pred_labels"][i].detach()
+            origin = self.tile_origin(entry)
+            weights = self.box_tile_weight(boxes, tile_size)
+            boxes = offset_nndet_xyxyzz_boxes(boxes, origin)
+            merge.append(dict(boxes=boxes, scores=scores, labels=labels, weights=weights))
+        return pred["pred_seg"]
+
+    def finish_merge(self, merge, spatial, seg, batch):
+        boxes, scores, labels = self.merge_tile_boxes(merge, spatial)
+        limit = self.model.plan.get("detections_per_img")
+        if limit is not None:
+            keep = scores.argsort(descending=True)
+            keep = keep[:int(limit)]
+            boxes = boxes[keep]
+            scores = scores[keep]
+            labels = labels[keep]
+        return seg, boxes, scores, labels
+
+    def run_swi(self, img, batch):
+        spatial = tuple(img.shape[-3:])
+        merge = self.start_merge(batch, spatial)
+        predictor = partial(self.swi_predictor, merge=merge)
+        if self.keeps_views:
+            device = torch.device("cpu")
+            seg = self.inferer(inputs=img, network=predictor, device=device)
+        else:
+            seg = self.inferer(inputs=img, network=predictor)
+        result = self.finish_merge(merge, spatial, seg, batch)
+        return result
+
+    def predict_inner(self, batch):
+        parameter = next(self.model.net.parameters())
+        img = self.image_on_model_device(batch, parameter.device)
+        self.model.eval()
+        if not self.needs_swi(img):
+            batch["raw_pred"] = self.forward_tile(img)
+            return batch
+
+        vol = img.unsqueeze(0)
+        seg, boxes, scores, labels = self.run_swi_fitting(vol, batch)
+        batch["stitched_seg"] = seg
+        batch["merged_boxes"] = boxes
+        batch["merged_scores"] = scores
+        batch["merged_labels"] = labels
+        return batch
+
+    def run_swi_fitting(self, vol, batch):
+        def scan(image):
+            result = self.run_swi(image, batch)
+            return result
+
+        predict = scan
+        if self.uses_memory_plan:
+            predict = partial(self.run_with_memory_plan, predict=scan)
+        while True:
+            try:
+                result = predict(vol)
+                return result
+            except torch.cuda.OutOfMemoryError:
+                if self.inferer.sw_batch_size == 1:
+                    raise
+                self.inferer.sw_batch_size //= 2
+            torch.cuda.empty_cache()
+            cprint(f"{self.run_name}: CUDA out of memory, tile batch -> {self.inferer.sw_batch_size}", color="yellow")
+
+
+TILE_SETTING_KEYS = dict(score_thresh="score_thresh", nms_thresh="nms_thresh", detections_per_img="detections_per_img",
+                         topk_candidates="topk_candidates_per_level", remove_small_boxes="remove_small_boxes")
+
+
+def saved_tile_settings(configs):
+    """Tile box filter saved with the run: the `postprocess` sheet, or `plan_train` in runs trained before it."""
+    source = configs["postprocess"] if "postprocess" in configs else configs["plan_train"]
+    settings = {attr: source[key] for attr, key in TILE_SETTING_KEYS.items()}
+    return settings
+
+
+class RetinaUNetNNDetInferer(RetinaUNetInferer):
+    """Whole-scan Retina U-Net with nnDetection tile settings and replayable view slots."""
+
+    keys_preproc = RetinaUNetInferer.keys_preproc + ",Pad"
+    default_mirror_axes = (0, 1, 2)
+    save_states = None
+    view_score_kind = "probabilities"
+    target_metric = "mAP_IoU_0.10_0.50_0.05_MaxDet_100"
+
+    def __init__(
+        self, run_name, *, tile_score_thresh=None, tile_nms_thresh=None, topk_candidates=None,
+        tile_min_box=None, detections_per_img=None, model_topk=None,
+        model_iou=None, model_score_thresh=None, save_states=None, fit_merge_plan=True,
+        **kwargs,
+    ):
+        super().__init__(run_name, **kwargs)
+        self.source_checkpoint = self.ckpt.resolve()
+        self.save_states = save_states
+        self.fit_merge_plan = fit_merge_plan
+        self.merge_mode = "whole-scan"
+        given = dict(score_thresh=tile_score_thresh, nms_thresh=tile_nms_thresh, topk_candidates=topk_candidates,
+                     remove_small_boxes=tile_min_box, detections_per_img=detections_per_img)
+        self.tile_overrides = {k: v for k, v in given.items() if v is not None}
+        given = dict(model_topk=model_topk, model_iou=model_iou, model_score_thresh=model_score_thresh)
+        self.merge_overrides = {k: v for k, v in given.items() if v is not None}
+        self.merge_settings = dict(self.merge_overrides)
+
+    def validate_mirrors(self, axes, save_views):
+        tta_count(axes)
+        if save_views and not axes:
+            raise ValueError("RetinaUNetNNDetInferer save_views requires mirrored views")
+
+    def resolve_mirror_axes(self, dataset_params):
+        axes = resolve_mirror_axes(dataset_params)
+        return axes
+
+    @property
+    def num_tta(self):
+        count = tta_count(self.mirror_axes)
+        return count
+
+    def prepare_for_cascade(self):
+        super().prepare_for_cascade()
+        self.merge_mode = "cascade"
+        self.fit_merge_plan = False
+
+    def needs_swi(self, img):
+        return True
+
+    def start_merge(self, batch, spatial):
+        properties = self.case_properties(batch)
+        merge = self.make_tta_ensembler(spatial, properties)
+        return merge
+
+    def swi_predictor(self, win_data, unravel_slice, *, merge):
         from det3d.inference.mirror_tta import mirror_tta_step
 
         device_type = win_data.device.type
-        with torch.autocast(device_type, enabled=device_type == "cuda"):
-            views, seg = mirror_tta_step(self.model.net, win_data, self.num_tta)
-        if self.slotted():
-            origins = [self.tile_origin(entry) for entry in unravel_slice]
-            batch = {"tile_origin": list(zip(*origins)), "data": win_data}
-            for t, pred in enumerate(views):
-                self._ensembler.model_current = f"model0_t{t}"
-                self._ensembler.process_batch(result=pred, batch=batch)
-            if self.keeps_views:
-                return torch.cat([seg, *[view["pred_seg"] for view in views]], dim=1)
-            return seg
-        tile_size = tuple(int(v) for v in win_data.shape[-3:])
-        for pred in views:
-            for i in range(win_data.shape[0]):
-                boxes = pred["pred_boxes"][i].detach()
-                scores = pred["pred_scores"][i].detach()
-                labels = pred["pred_labels"][i].detach()
-                origin = self.tile_origin(unravel_slice[i])
-                weights = self.box_tile_weight(boxes, tile_size)
-                boxes = self.offset_boxes(boxes, origin)
-                self._box_acc.append(
-                    {
-                        "boxes": boxes,
-                        "scores": scores,
-                        "labels": labels,
-                        "weights": weights,
-                    }
-                )
+        num_tta = self.num_tta
+        mixed_precision = device_type == "cuda"
+        with torch.autocast(device_type, enabled=mixed_precision):
+            views, seg = mirror_tta_step(self.model.net, win_data, num_tta)
+        origins = [self.tile_origin(entry) for entry in unravel_slice]
+        origin_columns = zip(*origins)
+        batch = {"tile_origin": list(origin_columns), "data": win_data}
+        for t, pred in enumerate(views):
+            merge.model_current = f"model0_t{t}"
+            merge.process_batch(result=pred, batch=batch)
+        if self.keeps_views:
+            view_segs = [view["pred_seg"] for view in views]
+            view_segs.insert(0, seg)
+            seg = torch.cat(view_segs, dim=1)
+        return seg
+
+    def finish_merge(self, merge, spatial, seg, batch):
+        if self.save_states is not None:
+            self.save_ensembler_state(merge)
+        boxes, scores, labels = self.merge_tta_views(merge)
+        if self.keeps_views:
+            seg = self.export_views(merge, seg, batch)
+        return seg, boxes, scores, labels
+
+    def export_views(self, merge, seg, batch):
+        nndet_order = self.nndet_view_combos()
+        chunks = len(nndet_order) + 1
+        segments = seg.chunk(chunks, dim=1)
+        seg, *view_segs = segments
+        fran_order = mirror_view_combos(self.mirror_axes)
+        order = [nndet_order.index(combo) for combo in fran_order]
+        ordered_segs = [view_segs[t] for t in order]
+        batch[TTA_VIEWS_KEY] = torch.cat(ordered_segs, dim=1)
+        view_boxes = []
+        for t in order:
+            boxes, scores, labels, _ = merge.process_model(f"model0_t{t}")
+            boxes = from_nndet(boxes)
+            view_boxes.append((boxes, scores, labels))
+        batch["pred_view_boxes"] = view_boxes
         return seg
 
     @staticmethod
@@ -367,35 +499,34 @@ class RetinaUNetInferer(_DetInferer):
                          native_affine=native, model_affine=np.asarray(image.affine).reshape(4, 4))
         return props
 
-    def make_tta_ensembler(self, spatial, properties=None):
+    def make_tta_ensembler(self, spatial, properties):
         """Build one upstream model slot per view, using every effective merge parameter."""
         import nndet.compat  # noqa: F401
         from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 
         parameters = BoxEnsemblerSelective.get_default_parameters()
-        parameters.update(self.inference_params())
-        if properties is None:
-            properties = self.case_properties({"image": None})
-        ensembler = BoxEnsemblerSelective(properties=dict(properties, shape=spatial), parameters=parameters)
-        for t in range(len(self._tta_view_names())):
+        settings = self.inference_params()
+        parameters.update(settings)
+        properties = dict(properties, shape=spatial)
+        ensembler = BoxEnsemblerSelective(properties=properties, parameters=parameters)
+        count = max(1, self.num_tta)
+        for t in range(count):
             ensembler.add_model(name=f"model0_t{t}", model_weight=1.0)
         return ensembler
 
-    def _tta_view_names(self):
+    def nndet_view_combos(self):
         from nndet.inference.transforms import get_tta_transforms
 
-        return get_tta_transforms(self.num_tta, True)[0]
-
-    def nndet_view_combos(self):
-        """Flipped spatial axes of each ensembler slot, in nnDetection's get_tta_transforms order."""
-        combos = [tuple(getattr(t, "dims", ())) for t in self._tta_view_names()]
+        transforms, _ = get_tta_transforms(self.num_tta, True)
+        dims = [getattr(transform, "dims", ()) for transform in transforms]
+        combos = [tuple(axes) for axes in dims]
         return combos
 
     def merge_tta_views(self, ensembler):
-        """Per view: topk -> clip -> small boxes -> weighted NMS; then WBC across views
-        (BoxEnsembler.process_model / process_ensemble)."""
         pred = ensembler.get_case_result(restore=False)
-        return from_nndet(pred["pred_boxes"]), pred["pred_scores"], pred["pred_labels"].long()
+        boxes = from_nndet(pred["pred_boxes"])
+        labels = pred["pred_labels"].long()
+        return boxes, pred["pred_scores"], labels
 
     def save_ensembler_state(self, ensembler):
         from nndet.inference.ensembler.detection import BoxEnsembler
@@ -414,136 +545,6 @@ class RetinaUNetInferer(_DetInferer):
                 os.fsync(saved.fileno())  # on disk before the rename: a crash must not leave an empty file
             (Path(temp) / name).replace(folder / name)
 
-    def slotted(self):
-        """Boxes go to per-view ensembler slots: mirror TTA, or saved states (the stage's sweep reads them)."""
-        return self.num_tta > 0 or self.save_states is not None or self.force_slots
-
-    def run_swi(self, img, properties=None):
-        """One scan: stitched seg and merged boxes; with kept views also every view's boxes (self._view_boxes,
-        nnDetection order). The per-scan box state is dropped on return or failure (an out-of-memory retry starts
-        clean)."""
-        self._box_acc = []
-        spatial = tuple(int(v) for v in img.shape[-3:])
-        try:
-            if self.slotted():
-                if properties is None:
-                    properties = self.case_properties({"image": img})
-                self._ensembler = self.make_tta_ensembler(spatial, properties)
-            if self.keeps_views:
-                stitched_seg = self.inferer(inputs=img, network=self.swi_predictor, device=torch.device("cpu"))
-            else:
-                stitched_seg = self.inferer(inputs=img, network=self.swi_predictor)
-            if self.slotted():
-                if self.save_states is not None:
-                    self.save_ensembler_state(self._ensembler)
-                boxes, scores, labels = self.merge_tta_views(self._ensembler)
-                if self.keeps_views:
-                    self._view_boxes = []
-                    for name in self._ensembler.model_results:
-                        b, s, l, _ = self._ensembler.process_model(name)
-                        self._view_boxes.append((from_nndet(b), s, l))
-            else:
-                boxes, scores, labels = self.merge_tile_boxes(self._box_acc, spatial)
-            return stitched_seg, boxes, scores, labels
-        finally:
-            self._box_acc = []
-            self._ensembler = None
-
-    def detection_limit(self):
-        return self.model.plan.get("detections_per_img")
-
-    def predict_inner(self, batch):
-        img = self.image_on_model_device(batch, next(self.model.net.parameters()).device)
-        self.model.eval()
-        slotted = self.slotted()
-        if self.needs_swi(img) or slotted:
-            vol = img.unsqueeze(0)
-            seg, boxes, scores, labels = self.run_swi_fitting(vol, self.case_properties(batch) if slotted else None)
-            limit = None if slotted else self.detection_limit()
-            if limit is not None:
-                keep = scores.argsort(descending=True)[:int(limit)]
-                boxes, scores, labels = boxes[keep], scores[keep], labels[keep]
-            if self.keeps_views:
-                # Slots stay in nnDetection order (the merge is order-sensitive on tied scores); the kept views are
-                # handed over in fran's mirror_view_combos order.
-                nndet = self.nndet_view_combos()
-                seg, *view_segs = seg.chunk(len(nndet) + 1, dim=1)
-                order = [nndet.index(combo) for combo in mirror_view_combos(self.mirror_axes)]
-                batch[TTA_VIEWS_KEY] = torch.cat([view_segs[t] for t in order], dim=1)
-                batch["pred_view_boxes"] = [self._view_boxes[t] for t in order]
-            batch["stitched_seg"] = seg
-            batch["merged_boxes"] = boxes
-            batch["merged_scores"] = scores
-            batch["merged_labels"] = labels
-            return batch
-        batch["raw_pred"] = self.forward_tile(img)
-        return batch
-
-    def run_swi_fitting(self, vol, properties):
-        """`run_swi`, halving the tile batch on CUDA out of memory (kept for later cases) down to 1."""
-        while True:
-            try:
-                return self.run_swi(vol, properties)
-            except torch.cuda.OutOfMemoryError:
-                if self.inferer.sw_batch_size == 1:
-                    raise
-                self.inferer.sw_batch_size //= 2
-                torch.cuda.empty_cache()
-                cprint(f"{self.run_name}: CUDA out of memory, tile batch -> {self.inferer.sw_batch_size}", color="yellow")
-
-
-TILE_SETTING_KEYS = dict(score_thresh="score_thresh", nms_thresh="nms_thresh", detections_per_img="detections_per_img",
-                         topk_candidates="topk_candidates_per_level", remove_small_boxes="remove_small_boxes")
-
-
-def saved_tile_settings(configs):
-    """Tile box filter saved with the run: the `postprocess` sheet, or `plan_train` in runs trained before it."""
-    source = configs["postprocess"] if "postprocess" in configs else configs["plan_train"]
-    settings = {attr: source[key] for attr, key in TILE_SETTING_KEYS.items()}
-    return settings
-
-
-class RetinaUNetNNDetInferer(RetinaUNetInferer):
-    """Whole-scan Retina U-Net with nnDetection tile settings and replayable view slots."""
-
-    keys_preproc = RetinaUNetInferer.keys_preproc + ",Pad"
-    target_metric = "mAP_IoU_0.10_0.50_0.05_MaxDet_100"
-
-    def __init__(
-        self, run_name, project_title=None, devices=(0,), safe_mode=False, save=False,
-        params=None, ckpt=None, debug=False, bs=None, patch_overlap=None, mirror_views=None, mirror_axes=None,
-        save_views=False,
-        tile_score_thresh=None, tile_nms_thresh=None, topk_candidates=None,
-        tile_min_box=None, detections_per_img=None, model_topk=None,
-        model_iou=None, model_score_thresh=None, save_states=None, output=None, fit_merge_plan=True,
-        merge_mode="whole-scan",
-    ):
-        """Use nnDetection tile defaults and eight views. The checkpoint supplies overlap and tile batch.
-        fit_merge_plan=False with no matching plan merges with nnDetection's defaults (runs that save states for a sweep).
-        merge_mode names the plan to load: 'whole-scan', or 'cascade' (fitted on localiser crops by the det3d cascade).
-        mirror_views is the nnDetection view count
-        for mirror_axes (0 = none, 1 = one identity slot, 4 = x and y, 8 = x, y and z); give one of the two."""
-        if mirror_views not in (None, 0, 1, 4, 8):
-            raise ValueError(f"mirror_views={mirror_views}, expected 0, 1, 4 or 8")
-        if mirror_views is not None:
-            if mirror_axes is not None:
-                raise ValueError("Give mirror_views or mirror_axes, not both")
-            mirror_axes = MIRROR_AXES_BY_TTA.get(mirror_views, ())
-            self.force_slots = mirror_views == 1
-        super().__init__(run_name, project_title=project_title, devices=devices, safe_mode=safe_mode,
-                         save=save, params=params, ckpt=ckpt, debug=debug, bs=bs,
-                         patch_overlap=patch_overlap, save_states=save_states, mirror_axes=mirror_axes,
-                         save_views=save_views, output=output)
-        self.source_checkpoint = Path(self.ckpt).resolve()
-        self.fit_merge_plan = fit_merge_plan
-        self.merge_mode = merge_mode
-        given = dict(score_thresh=tile_score_thresh, nms_thresh=tile_nms_thresh, topk_candidates=topk_candidates,
-                     remove_small_boxes=tile_min_box, detections_per_img=detections_per_img)
-        self.tile_overrides = {k: v for k, v in given.items() if v is not None}
-        given = dict(model_topk=model_topk, model_iou=model_iou, model_score_thresh=model_score_thresh)
-        self.merge_overrides = {k: v for k, v in given.items() if v is not None}
-        self.merge_settings = dict(self.merge_overrides)
-
     def create_preprocess_transforms(self):
         super().create_preprocess_transforms()
         self.Pad = SpatialPadd(keys=["image"], spatial_size=self.plan["patch_size"])
@@ -560,9 +561,6 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         if record is not None or self.fit_merge_plan:
             self.load_winners(self.merge_mode)
         self.merge_settings.update(self.merge_overrides)
-
-    def detection_limit(self):
-        return self.model.net.detections_per_img
 
     def inference_params(self):
         params = super().inference_params()
@@ -821,11 +819,8 @@ class RetinaNetInferer(_DetInferer):
         """MONAI's RetinaNet detector runs no mirror TTA, whatever the run's sheet saved."""
         return ()
 
-    def setup(self):
-        """The detector's own sliding window takes this inferer's overlap and tile batch."""
-        if self.mirror_axes:
-            raise ValueError(f"{self.run_name}: RetinaNet inference runs no mirror TTA, got mirror_axes {self.mirror_axes}")
-        super().setup()
+    def prepare_model(self):
+        super().prepare_model()
         self.model.detector.set_sliding_window_inferer(
             roi_size=self.model.val_patch_size, overlap=self.inferer.overlap,
             sw_batch_size=self.inferer.sw_batch_size, mode="constant", device="cpu",
