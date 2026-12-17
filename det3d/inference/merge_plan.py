@@ -47,11 +47,19 @@ def validation_cases(project, plan, fold, stored_input=False, case_ids=None):
 
 
 def source_cases(project, plan, datasources, case_ids):
-    remappings = parse_nested_remapping(plan, "remapping_source", as_dict=True)
-    if not remappings:
-        remappings = [None] * len(datasources)
-    assignments = zip(datasources, remappings)
-    remapping = dict(assignments)
+    unmapped = [None] * len(datasources)
+    source = parse_nested_remapping(plan, "remapping_source", as_dict=True)
+    bounded = parse_nested_remapping(plan, "remapping_lbd_rbd", as_dict=True)
+    source = source or unmapped
+    bounded = bounded or unmapped
+    remappings = {}
+    for datasource, first, second in zip(datasources, source, bounded):
+        first = first or {}
+        second = second or {}
+        composed = second.copy()
+        for raw, intermediate in first.items():
+            composed[raw] = second.get(intermediate, intermediate)
+        remappings[datasource] = composed
     indexed = project.df.set_index("case_id")
     rows = indexed.loc[case_ids]
     cases = {}
@@ -63,8 +71,8 @@ def source_cases(project, plan, datasources, case_ids):
         lms = folder / "lms"
         image = images / image_name
         lm = lms / lm_name
-        source_remapping = remapping[row["ds"]] or {}
-        cases[case_id] = dict(image=image, lm=lm, remapping=source_remapping)
+        remapping = remappings[row["ds"]]
+        cases[case_id] = dict(image=image, lm=lm, remapping=remapping)
     return cases
 
 
