@@ -60,7 +60,12 @@ def test_workbook_rows_are_true(monkeypatch):
     project, maker = _lidc_plan(monkeypatch, WORKBOOKS)
     plan = maker.configs["plan_train"]
     assert plan["use_nn_inference"] is True
-    assert FolderNames(project, plan).lbd_folder == LIDC_HATS_LBD
+    without_switch = plan.copy()
+    del without_switch["use_nn_inference"]
+    expected = FolderNames(project, without_switch)
+    actual = FolderNames(project, plan)
+    assert actual.lbd_folder == expected.lbd_folder
+    assert actual.lbd_code == "9e3e6df2"
 
 
 @pytest.mark.parametrize("cell_xml, expected", [

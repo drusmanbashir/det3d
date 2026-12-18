@@ -148,8 +148,8 @@ class TrainerDet(Trainer):
         device = self.trainer.strategy.root_device
         devices = [device.index] if device.type == "cuda" else "cpu"
         inferer = RetinaUNetNNDetInferer(run, project_title=self.project.project_title, devices=devices, ckpt=ckpt)
-        record = inferer.merge_plan_stage(case_ids=case_ids)
-        path = inferer.winners_path(record["mode"])
+        inferer.merge_plan_stage(case_ids=case_ids)
+        path = inferer.winners_path()
         return path
 
     def lightning_kwargs(self) -> dict:

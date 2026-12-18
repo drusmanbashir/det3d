@@ -27,7 +27,8 @@ def _inferer(cls, patch_cls, plan_train, use_nn_inference, monkeypatch):
     monkeypatch.setattr(cascade, "pinned_checkpoint", lambda run: f"/ckpt/{run}.ckpt")
     monkeypatch.setattr(cascade, "RetinaUNetNNDetInferer", StubNNDet)
     inf = cls.__new__(cls)
-    inf.PatchInfererCls = patch_cls
+    monkeypatch.setattr(cls, "PatchInfererCls", patch_cls)
+    inf.bs = 3
     inf.use_nn_inference = use_nn_inference
     inf.params = {"configs": {"plan_train": plan_train}}
     inf.run_p = "RUN-P"
@@ -60,4 +61,5 @@ def test_retinanet_cascade_ignores_field(monkeypatch):
     inf = _inferer(cascade.DetBBoxCascadeInferer, StubRetinaNet, {"use_nn_inference": True}, None, monkeypatch)
     patch = inf.setup_patch_inferer()
     assert type(patch) is StubRetinaNet
-    assert inf.use_nn_inference is False
+    assert patch.settings["bs"] == 3
+    assert "use_nn_inference" not in patch.settings

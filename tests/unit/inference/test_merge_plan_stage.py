@@ -1,16 +1,4 @@
-"""fran specs/run_refactor/inference_run.md "Merge plan" Acceptance 9, the stage end to end (CPU).
-
-The real RetinaUNetNNDetInferer constructor, setup(), collect_states, nnDetection BoxSweeper and sweep on a tmp fold:
-fran Project with a tmp cases.db, the dataset registry folder with images and lms, a stub network at the model
-boundary (one symmetric box per tile, so every mirror view agrees). An absent artifact runs the stage once and
-writes `inference_plans/last_whole-scan.json`; a second setup loads it; a changed checkpoint re-runs it; a fold
-without its lms raises the missing-data error; the checkpoint lookup lists only the `.ckpt`.
-
-MUTATION: drop the stage call from setup -> load_winners finds no artifact and the first row reds.
-MUTATION: drop the checkpoint_sha256 comparison from setup -> load_winners raises on the changed checkpoint.
-MUTATION: match the record's mirror_axes again -> the other-mirroring setup refits and other_mirror_runs reds.
-MUTATION: restore `num_tta > 0` as the only slot condition -> the tta 0 row raises "requires mirror slots" or finds no states.
-"""
+"""Explicit fitting, plan reuse and validation-fold geometry on CPU with a stub network."""
 import importlib.util
 import json
 import os
@@ -55,7 +43,7 @@ def stub_model(self):
     self.model.net = Net()
     self.model.net.weight = torch.nn.Parameter(torch.zeros(1))
     self.model.plan = {"patch_size": [16, 16, 8]}
-    self.fabric = "stub"
+    self.fabric = SimpleNamespace(setup_dataloaders=lambda dl, move_to_device: dl)
 
 
 BaseInferer.prepare_model = stub_model
@@ -106,40 +94,58 @@ def make_inferer():
 '''
 
 SOURCE_SETUP_CODE = '''
-runs = []
-stage = P.RetinaUNetNNDetInferer.merge_plan_stage
-P.RetinaUNetNNDetInferer.merge_plan_stage = lambda self, mode="whole-scan": runs.append(mode) or stage(self, mode)
-
-
-def setup():
-    inf = make_inferer()
-    inf.setup()
-    return inf
-
+import pytest
+from unittest.mock import patch
 
 out = {}
 sha = save(60)
-inf = setup()
-artifact = inf.winners_path("whole-scan")
-record = json.loads(artifact.read_text())
-out["first"] = dict(runs=len(runs), plan=str(artifact.relative_to(ckpt.parent)), sha=record["checkpoint_sha256"] == sha,
-                    cases=record["case_ids"], label_map=record["label_map"], dust=record["reference_dusting_threshold_mm"], stage_left=(ckpt.parent / "inference_plans" / "_stage").exists() and any((ckpt.parent / "inference_plans" / "_stage").iterdir()),
-                    merge_iou=inf.inference_params()["model_iou"] == record["parameters"]["model_iou"])
-setup()
-out["second_runs"] = len(runs)
-P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=() if TTA else None).setup()
-out["other_mirror_runs"] = len(runs)
+inf = make_inferer()
+artifact = ckpt.parent / "inference_plans" / "last_whole-scan.json"
+with pytest.raises(FileNotFoundError, match="detector.fit_merge_plan") as error:
+    inf.setup()
+assert str(artifact) in str(error.value)
+assert not artifact.exists()
+fitted = inf.fit_merge_plan()
+raw = artifact.read_text()
+record = json.loads(raw)
+assert fitted["parameters"] == record["parameters"]
+settings = inf.inference_params()
+assert settings["model_iou"] == record["parameters"]["model_iou"]
+relative = artifact.relative_to(ckpt.parent)
+stage = artifact.parent / "_stage" / artifact.stem
+assert not stage.exists()
+assert record["checkpoint_sha256"] == sha
+out["plan"] = str(relative)
+out["cases"] = record["case_ids"]
+out["labels"] = record["label_map"]
+out["dust"] = record["reference_dusting_threshold_mm"]
+with patch.object(P.RetinaUNetNNDetInferer, "fit_merge_plan") as fit:
+    other = make_inferer()
+    other.setup()
+    settings = other.inference_params()
+    assert settings["model_iou"] == record["parameters"]["model_iou"]
+    other.merge_plan_stage()
+    axes = () if TTA else None
+    mirrored = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=axes)
+    mirrored.setup()
+    fit.assert_not_called()
 sha = save(61)
-setup()
-out["changed"] = dict(runs=len(runs), sha=json.loads(artifact.read_text())["checkpoint_sha256"] == sha)
+changed = make_inferer()
+with pytest.raises(ValueError, match="stale") as error:
+    changed.setup()
+assert str(artifact) in str(error.value)
+assert "detector.fit_merge_plan()" in str(error.value)
+assert artifact.read_text() == raw
+changed.merge_plan_stage()
+updated = artifact.read_text()
+refit = json.loads(updated)
+assert refit["checkpoint_sha256"] == sha
 (folder / "lms" / "a.nii.gz").unlink()
 save(62)
-try:
-    setup()
-    out["missing"] = None
-except FileNotFoundError as error:
-    out["missing"] = str(error)
-out["artifact_path"] = str(artifact)
+fresh = make_inferer()
+with pytest.raises(FileNotFoundError, match="validation data for fold 0") as error:
+    fresh.fit_merge_plan()
+assert str(artifact) in str(error.value)
 out["num_tta"] = inf.num_tta
 out["mirror_axes"] = record["mirror_axes"]
 out["tile_settings"] = record["tile_settings"]
@@ -292,21 +298,70 @@ def test_direct_stage_uses_source_validation_scans(tmp_path):
 
 
 @pytest.mark.parametrize("tta", [8, 0])
-def test_stage_runs_once_reloads_reruns_on_sha_change_and_needs_fold_data(tmp_path, tta):
-    """tta 0: the identity view is saved as one state slot and swept (ruling: the stage runs unattended)."""
+def test_explicit_fit_reloads_rejects_stale_and_needs_fold_data(tmp_path, tta):
+    """An unmirrored prediction contributes one slot to the explicit fit."""
     code = f"TTA = {tta}\n" + SOURCE_CODE
     code += SOURCE_SETUP_CODE
     stdout = run_stage(tmp_path, code)
     out = json.loads([ln for ln in stdout.splitlines() if ln.startswith("JSON=")][-1][5:])
-    assert out["first"] == dict(runs=1, plan="inference_plans/last_whole-scan.json", sha=True, cases=["a", "free"],
-                                label_map={"2": 0}, dust=1.0, stage_left=False, merge_iou=True)
-    assert out["second_runs"] == 1
-    assert out["other_mirror_runs"] == 1  # mirroring is chosen at inference: the plan is reused, not refitted
-    assert out["changed"] == dict(runs=2, sha=True)
-    assert out["missing"] == (f"RUN: merge plan {out['artifact_path']} missing and validation data for fold 0 "
-                              "not on this host; ship it with the checkpoint")
+    assert out["plan"] == "inference_plans/last_whole-scan.json"
+    assert out["cases"] == ["a", "free"]
+    assert out["labels"] == {"2": 0}
+    assert out["dust"] == 1.0
     assert out["lookup"] == ["last.ckpt"]
     assert out["num_tta"] == tta
     assert out["mirror_axes"] == ([0, 1, 2] if tta else [])
     assert out["tile_settings"] == dict(score_thresh=0, nms_thresh=0.6, detections_per_img=100,
                                         topk_candidates=10000, remove_small_boxes=0.01)
+
+
+def test_cascade_crop_fit_offsets_both_corners_and_resumes(tmp_path):
+    code = "TTA = 0\n" + SOURCE_CODE
+    code += '''
+import pytest
+from monai.transforms import EnsureChannelFirstd
+from det3d.inference.cascade import DetSegBBoxCascadeInferer
+
+save(60)
+cascade = DetSegBBoxCascadeInferer.__new__(DetSegBBoxCascadeInferer)
+cascade.W = SimpleNamespace()
+inf = make_inferer()
+cascade.P = inf
+inf.prepare_for_cascade()
+inf.uses_memory_plan = False
+def preprocess():
+    inf.preprocess_compose = EnsureChannelFirstd(keys=["image"], channel_dim="no_channel")
+inf.create_and_set_preprocess_transforms = preprocess
+inf.save_states = folder / "other"
+bbox = [slice(0, 1), slice(1, 16), slice(2, 16), slice(1, 8)]
+seen = []
+def boxes(data, overwrite):
+    assert not hasattr(inf, "model")
+    seen.append(len(data))
+    cascade.W.model = object()
+    return [bbox] * len(data)
+cascade.extract_fg_bboxes = boxes
+sweep = inf.sweep
+def interrupt(case_ids, states, gt, label_map, dusting_threshold):
+    assert not hasattr(cascade.W, "model")
+    assert not hasattr(inf, "model")
+    with np.load(gt / "a_boxes_gt.npz") as saved:
+        np.testing.assert_array_equal(saved["boxes"], [[2, 1, 11, 10, 0, 5]])
+    with np.load(gt / "free_boxes_gt.npz") as saved:
+        assert saved["boxes"].shape == (0, 6)
+    (gt / "free_boxes_gt.npz").unlink()
+    raise InterruptedError
+inf.sweep = interrupt
+with pytest.raises(InterruptedError):
+    cascade.fit_merge_plan(chunksize=1)
+assert inf.save_states == folder / "other"
+assert seen == [1, 1]
+inf.sweep = sweep
+result = cascade.fit_merge_plan()
+assert seen == [1, 1, 1]
+assert result["case_ids"] == ["a", "free"]
+assert result["mode"] == "cascade"
+assert inf.save_states == folder / "other"
+assert (ckpt.parent / "inference_plans" / "last_cascade.json").is_file()
+'''
+    run_stage(tmp_path, code)

@@ -98,7 +98,9 @@ flowchart TB
 
 **Rationale.** nnDetection states that "parameters which are only required during the inference procedure are empirically optimized by evaluating the performance on the validation set" (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Fig. 1), and that "due to their interdependencies" it starts from a pre-defined initialisation and optimises them sequentially (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). The raw per-set predictions are saved "to avoid multiple model prediction runs during the parameter sweeps" (nnDetection repository, [README](https://github.com/MIC-DKFZ/nnDetection/blob/main/README.md), Inference). No stated rationale found for the mean-AP target over IoU 0.10 to 0.50 or for the grids.
 
-**How det3d fits the cascade plan.** The checkpoint identifies the detector and its validation fold. The numerical settings come from scoring its predictions against labelled cases. `DetBBoxCascadeInferer.fit_merge_plan` runs the localiser and detector on the validation crops once and saves the per-view predictions. It maps the reference boxes into the same crop grid. The 1 mm dust filter applies to components in the reference masks. Predicted box sizes are measured in model-grid voxels.
+**Explicit fitting.** Call `detector.fit_merge_plan()` on a fresh `RetinaUNetNNDetInferer` for whole scans. For localiser crops call `cascade.fit_merge_plan()` on a `DetSegBBoxCascadeInferer` with nnDetection enabled. FRAN selects the cascade plan through `prepare_for_cascade()`. The cascade supplies the cropped images and bounding boxes. The detector subtracts the crop origin from both reference corners before converting them to model-grid coordinates.
+
+Both calls accept `case_ids` to restrict the validation fold. They retain negative cases, apply the 1 mm reference dust filter and resume cases with both a saved prediction and reference. The detector verifies the exact cohort before scoring and removes the stage only after writing the plan.
 
 After training, det3d reads `plan_train.mode` from the checkpoint and fits on the validation fold in the same input format used for training. Mode `lbd` uses the stored crops and their already remapped label maps to write `<ckpt stem>_cascade.json`. Mode `source` uses full CTs and remaps their dataset label maps to write `<ckpt stem>_whole-scan.json`. Both modes keep the checkpoint's `fg_labels` and apply the 1 mm dust rule to the references. The fit reuses a plan that matches the artifact mode, checkpoint SHA-256 and tile settings.
 
@@ -112,11 +114,11 @@ Starting from the current inference settings, `BoxSweeper` replays the saved pre
 | 4 | `model_score_thresh` | 0.0 through 0.6 in steps of 0.1. Only candidates scoring strictly above the cutoff enter the within-view merge. |
 | 5 | `remove_small_boxes` | 0.01, 2, 3, 4, 5, 6 or 7 voxels. Drops a clipped candidate if any side is shorter than the cutoff. |
 
-**Saved settings.** det3d writes `<run>/checkpoints/inference_plans/<ckpt stem>_cascade.json` with the chosen parameters, metric and score, validation case IDs, checkpoint SHA-256 and tile settings. Whole-scan inference has its own `_whole-scan.json` plan. The cascade fits on first use if it cannot find a matching plan for the mode, checkpoint contents and tile settings. It records the mirror axes used during fitting. Changing only the mirror axes reuses the plan.
+**Saved settings.** det3d writes `<run>/checkpoints/inference_plans/<ckpt stem>_cascade.json` with the chosen parameters, metric and score, validation case IDs, checkpoint SHA-256 and tile settings. Whole-scan inference has its own `_whole-scan.json` plan. The detector checks the plan mode, checkpoint SHA-256, tile settings and merge parameters before loading the network. A missing, stale or invalid plan stops inference with its absolute path and the explicit fit call. Changing only mirror axes reuses the plan. The settings report checks the same file without fitting or loading the network.
 
 **Primary papers.** Baumgartner et al. describe sequential validation-based selection in *nnDetection: A Self-configuring Method for Medical Object Detection* (MICCAI 2021, §2). Jaeger et al. introduce Weighted Box Clustering in *Retina U-Net: Embarrassingly Simple Exploitation of Segmentation Supervision for Medical Object Detection* (2020, §3.2). The exact candidate values above come from `BoxEnsemblerSelective.sweep_parameters` in the local nnDetection implementation. [nnDetection](https://arxiv.org/abs/2106.00817) · [Retina U-Net](https://arxiv.org/abs/1811.08661)
 
-**Home.** `RetinaUNetNNDetInferer.merge_plan_stage` and `RetinaUNetNNDetInferer.matching_merge_plan` in `D/inference/patch.py`.
+**Implementation.** [RetinaUNetNNDetInferer](../../det3d/inference/patch.py) owns `fit_merge_plan`, `merge_plan_stage` and `read_merge_plan`.
 
 ## 6.7 Fold ensemble
 
