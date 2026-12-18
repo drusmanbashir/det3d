@@ -1,9 +1,12 @@
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
 
+from det3d.inference.cascade import DetSegBBoxCascadeInferer
 from det3d.inference.patch import RetinaUNetNNDetInferer
 from nndet.inference.detection import batched_wbc_ensemble, wbc_nms_no_label_ensemble
 
@@ -79,7 +82,7 @@ def write_fitted_plan(inferer, merge_name):
         if callable(value):
             params[key] = value.__name__
     params["ensemble_nms_fn"] = merge_name
-    record = dict(checkpoint_sha256=inferer.checkpoint_sha256, mode="whole-scan",
+    record = dict(checkpoint_sha256=inferer.checkpoint_sha256, mode=inferer.merge_mode,
                   tile_settings=inferer.tile_settings, parameters=params)
     path = inferer.winners_path()
     path.parent.mkdir()
@@ -95,6 +98,44 @@ def test_multiclass_loads_legacy_per_class_merge(inferer):
     expected_scores = torch.tensor([0.4, 0.9])
     torch.testing.assert_close(scores, expected_scores)
     assert labels.tolist() == [0, 2]
+
+
+def test_completed_cascade_refit_starts_from_fresh_merge_settings(inferer, tmp_path):
+    inferer.merge_mode = "cascade"
+    inferer.merge_overrides = {"model_topk": 99}
+    inferer.merge_settings = inferer.merge_overrides
+    fresh = inferer.inference_params()
+    write_fitted_plan(inferer, "batched_wbc_ensemble")
+    inferer.read_merge_plan()
+    loaded = inferer.inference_params()
+    assert loaded["ensemble_nms_fn"] is batched_wbc_ensemble
+
+    stage = tmp_path / "stage"
+    states = stage / "states"
+    states.mkdir(parents=True)
+    gt = stage / "gt"
+    gt.mkdir()
+    ensembler = ensemble_one_object(inferer, [0, 2])
+    ensembler.save_state(states, "case")
+    np.savez(gt / "case_boxes_gt.npz", boxes=[BOX], classes=[2])
+    cases = {"case": {"image": tmp_path / "case.nii.gz"}}
+    inferer.open_merge_stage = Mock(return_value=(stage, cases, {1: 0, 2: 1, 3: 2}))
+    inferer.save_states = None
+    inferer.inferer = SimpleNamespace(sw_batch_size=1)
+    inferer.run_name = "TEST"
+    cascade = DetSegBBoxCascadeInferer.__new__(DetSegBBoxCascadeInferer)
+    cascade.P = inferer
+    cascade.validation_crops = Mock(side_effect=AssertionError("case already collected"))
+
+    def sweep(case_ids, pred_dir, gt_dir, label_map, dusting_threshold):
+        params = inferer.inference_params()
+        assert params["ensemble_nms_fn"] is wbc_nms_no_label_ensemble
+        assert params == fresh
+        assert inferer.merge_plan is None
+        return {"metric": "test", "score": 1.0}
+
+    inferer.sweep = sweep
+    cascade.fit_merge_plan()
 
 
 def test_one_class_plan_rejects_label_free_merge(inferer):

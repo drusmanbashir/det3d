@@ -195,20 +195,18 @@ for arch, training_plan in [("retinaunet", source), ("retinaunet", plain), ("ret
     ]
 
 
-def test_multi_gpu_returns_worker_paths_in_input_order(tmp_path):
+def test_multi_gpu_returns_final_paths_in_input_order(tmp_path):
     result = run_case(tmp_path, """
-from det3d.inference.patch import RetinaNetInferer
+from unittest.mock import Mock
 from fran.run.inference import infer
 
-
-def workers(spec, jobs, output, chunksize, overwrite, settings):
-    return [[output / path.with_suffix("").with_suffix(".json") for path in paths] for paths, gpu in jobs]
-
-
-infer.ray_workers = workers
-spec = infer.InferenceSpec(RetinaNetInferer, "RUN-D", "lung")
+train = plan("pd", "lidc", mode="source", fg_labels=[1])
+write_run("RUN-D", train, arch="retinanet")
+spec = infer.resolve_inference_spec(run="RUN-D")
+infer.ray_workers = Mock()
+B.BaseInferer.prepare_model = Mock(side_effect=AssertionError("planning must not load a model"))
 inputs = [Path(f"lidc_{case}.nii.gz") for case in (3, 1, 2)]
-paths = infer.run_multi_gpu(spec, inputs, Path("out"), [0, 1], [2, 1], 1, False, {})
+paths = infer.run_multi_gpu(spec, inputs, Path("out"), [0, 1], [2, 1], 1, False, {"safe_mode": False})
 out = [str(path) for path in paths]
 """)
-    assert result == ["out/lidc_3.json", "out/lidc_1.json", "out/lidc_2.json"]
+    assert result == ["out/lidc/lidc_3.json", "out/lidc/lidc_1.json", "out/lidc/lidc_2.json"]

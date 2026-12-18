@@ -514,7 +514,7 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         self.tile_overrides = {k: v for k, v in given.items() if v is not None}
         given = dict(model_topk=model_topk, model_iou=model_iou, model_score_thresh=model_score_thresh)
         self.merge_overrides = {k: v for k, v in given.items() if v is not None}
-        self.merge_settings = self.merge_overrides
+        self.merge_settings = dict(self.merge_overrides)
 
     def validate_mirrors(self, axes, save_views):
         tta_count(axes)
@@ -534,7 +534,7 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         super().prepare_for_cascade()
         self.merge_mode = "cascade"
         self.merge_plan = None
-        self.merge_settings = self.merge_overrides
+        self.merge_settings = dict(self.merge_overrides)
 
     def needs_swi(self, img):
         return True
@@ -667,7 +667,7 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
     def setup_for_collection(self):
         """Load the model for saving raw slots without a fitted plan."""
         self.merge_plan = None
-        self.merge_settings = self.merge_overrides
+        self.merge_settings = dict(self.merge_overrides)
         super().setup()
 
     def inference_params(self):
@@ -808,6 +808,8 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
 
     def fit_merge_plan(self, crops=None, case_ids=None, chunksize=12):
         """Fit on validation images, localiser crops or stored LBD crops."""
+        self.merge_plan = None
+        self.merge_settings = dict(self.merge_overrides)
         if crops is not None and self.merge_mode != "cascade":
             raise ValueError("Call prepare_for_cascade() before fitting localiser crops")
         stored_input = self.merge_mode == "cascade" and crops is None
@@ -1030,10 +1032,6 @@ class RetinaNetInferer(_DetInferer):
         for key, value in tile.items():
             lines.append(f"{stage}.tile_{key}: {value} (saved: {source})")
         return lines, []
-
-    def resolve_mirror_axes(self, dataset_params):
-        """MONAI's RetinaNet detector runs no mirror TTA, whatever the run's sheet saved."""
-        return ()
 
     def prepare_model(self):
         super().prepare_model()

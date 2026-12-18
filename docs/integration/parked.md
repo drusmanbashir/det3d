@@ -54,7 +54,7 @@ All latent for LIDC plan 1: the LIDC h5 and CSVs were rebuilt, and the LBD spaci
 - Empty or organ-only cohorts break the whole_label export or plotting (label_analysis/geometry/multiproc.py:21; dataset_stats.py:193,240).
 - nnDetection's `torch.amp` imports need a newer PyTorch than the README's pinned 1.11. The dl env is unaffected.
 - Inference (2026-12-03): cascade searches the localiser crop and MONAI's sliding-window grid starts at zero, where nnDetection tiles the whole scan on a centred grid (F/inference/cascade.py:289; N/nndet/io/patching.py:296).
-- Inference (2026-12-03): the merge plan is fitted on whole-scan validation states but applied on crops and possibly another mirror count; a missing or stale plan falls back to plain weighted NMS without clustering (D/inference/patch.py:746, :404).
+- nnDetection inference requires a fitted merge plan for its checkpoint and mode (`whole-scan` or `cascade`). A missing or stale plan stops inference with an instruction to call the detector's or cascade's `fit_merge_plan()`.
 - Inference (2026-12-03): the standalone `infer_det` CLI defaults to MONAI RetinaNet, which has no tile NMS, no border weighting, no mirroring and no sweep (D/run/inference/infer_det.py:75).
 
 ## Pending
