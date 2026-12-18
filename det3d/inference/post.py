@@ -154,6 +154,17 @@ def box_from_corner_points(corners):
     return np.concatenate([lo, hi])
 
 
+def transform_voxel_box(box, centre_transform):
+    """Transform all eight exclusive XYZXYZ voxel-edge corners between two grids."""
+    corners = _box_corners(box)
+    corners = corners.numpy()
+    centres = corners - 0.5
+    points = apply_affine_row_points(centres, centre_transform)
+    edges = points + 0.5
+    bounds = box_from_corner_points(edges)
+    return bounds
+
+
 def inverse_preprocess_box(box, applied_operations, spatial_shape, affine):
     """#AI xyzxyz box: preproc crop voxels -> native crop voxels."""
     corners = inverse_preprocess_points_from_ops(
@@ -266,6 +277,11 @@ class InvPreprocessBoxd(MapTransform):
         affine = image.affine.numpy()
         ops = image.applied_operations
         padded = any(op["class"] == "SpatialPad" for op in ops)
+        full_scan = "full_meta" in d
+        if full_scan:
+            native = d["full_meta"]
+            to_native = np.linalg.solve(native["original_affine"], affine)
+            native_shape = np.tile(native["spatial_shape"], 2)
         for key in self.key_iterator(d):
             boxes = torch.as_tensor(d[key], dtype=torch.float32).detach().cpu()
             if boxes.numel() == 0:
@@ -273,9 +289,14 @@ class InvPreprocessBoxd(MapTransform):
                 continue
             if boxes.ndim == 1:
                 boxes = boxes.unsqueeze(0)
-            out = [inverse_preprocess_box(box.numpy(), ops, spatial_shape, affine) for box in boxes]
-            restored = torch.tensor(np.stack(out, 0), dtype=torch.float32)
-            if padded:
+            if full_scan:
+                out = [transform_voxel_box(box, to_native) for box in boxes]
+                out = np.clip(out, 0, native_shape)
+            else:
+                out = [inverse_preprocess_box(box.numpy(), ops, spatial_shape, affine) for box in boxes]
+            stacked = np.stack(out, 0)
+            restored = torch.tensor(stacked, dtype=torch.float32)
+            if full_scan or padded:
                 keep = (restored[:, 3:] > restored[:, :3]).all(dim=1)
                 restored = restored[keep]
                 for field in ("label", "score"):
@@ -354,6 +375,7 @@ class SaveDetOutputd(MapTransform):
         score_key: str = "pred_score",
         view_names=(),
         score_min: float = 0.5,
+        full_scan: bool = False,
     ):
         """view_names: kept mirror views (fran order); each gets `<case>_view_<name>.json` and `.mrk.json` beside the
         merged sidecar, from its view_box_keys."""
@@ -364,6 +386,7 @@ class SaveDetOutputd(MapTransform):
         self.run_w = run_w
         self.run_p = run_p
         self.write_seg = write_seg
+        self.full_scan = full_scan
         self.seg_key = seg_key
         self.box_key = box_key
         self.label_key = label_key
@@ -390,9 +413,22 @@ class SaveDetOutputd(MapTransform):
 
         def write(box_key, label_key, score_key, out_json, out_mrk, score_min=0.0):
             boxes_voxel = torch.as_tensor(d[box_key], dtype=torch.float32)
-            world_batch = AffineBoxToWorldCoordinated(
-                box_keys=["boxes"], box_ref_image_keys=ref_key, affine_lps_to_ras=False,
-            )({ref_key: ref_tensor, "boxes": boxes_voxel.clone()})
+            if self.full_scan:
+                bounds = []
+                for box in boxes_voxel:
+                    corners = _box_corners(box)
+                    points = apply_affine_row_points(corners, meta["affine"])
+                    box_world = box_from_corner_points(points)
+                    bounds.append(box_world)
+                bounds = np.asarray(bounds, dtype=np.float32)
+                boxes_world = bounds.reshape(-1, 6)
+            else:
+                converter = AffineBoxToWorldCoordinated(
+                    box_keys=["boxes"], box_ref_image_keys=ref_key, affine_lps_to_ras=False,
+                )
+                original = boxes_voxel.clone()
+                world_batch = converter({ref_key: ref_tensor, "boxes": original})
+                boxes_world = world_batch["boxes"]
             sidecar = save_inference_sidecar(
                 Path(out_json),
                 source_image=str(source_image),
@@ -403,7 +439,7 @@ class SaveDetOutputd(MapTransform):
                 spacing=spacing,
                 affine=affine,
                 boxes_voxel=boxes_voxel,
-                boxes_world=world_batch["boxes"],
+                boxes_world=boxes_world,
                 labels=torch.as_tensor(d[label_key]),
                 scores=torch.as_tensor(d[score_key]),
                 boxes_pre_tfm=None,

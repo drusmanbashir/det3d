@@ -13,6 +13,7 @@ import nibabel as nib
 import numpy as np
 import torch
 from det3d.geometry.nndet_boxes import from_nndet, offset_nndet_xyxyzz_boxes, to_nndet
+from det3d.inference.lbd_pt import full_volume_bounding_box
 from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM, reference_records, validation_cases
 from det3d.inference.mirror_tta import inference_tta, resolve_mirror_axes, tta_count
 from det3d.inference.transforms import LoadInferImaged
@@ -24,11 +25,12 @@ from fran.inference.cascade import CascadeInferer, img_bbox_collated
 from fran.inference.helpers import (
     TTA_VIEWS_KEY,
     channel_first,
+    full_meta_from_image,
     mirror_view_combos,
     mirror_view_name,
     sha256,
 )
-from fran.transforms.inferencetransforms import SqueezeListofListsd
+from fran.transforms.inferencetransforms import SaveTTAViewsd, SqueezeListofListsd
 from fran.transforms.intensitytransforms import NormaliseClipd
 from monai.inferers import SlidingWindowInferer
 from monai.transforms import Compose, EnsureChannelFirstd, EnsureTyped, Orientationd, Spacingd, SpatialPadd
@@ -37,15 +39,24 @@ from nndet.inference.detection import wbc_nms_no_label_ensemble
 from tqdm import tqdm
 from utilz.cprint import cprint
 from utilz.helpers import chunks
+from utilz.listify import listify
 from utilz.stringz import ast_literal_eval
 
 
+def full_scan_collated(batch):
+    case, = batch
+    case["image"] = case["image"].unsqueeze(0)
+    return case
+
+
 class _DetInferer(BaseInferer):
-    """Det patch inference on localiser crops (or stored LBD crops when stored_input)."""
+    """Detection on full scans, localiser crops or stored LBD crops."""
 
     sliding_window_class = SlidingWindowInferer  # detector box callbacks consume MONAI tile coordinates
+    build_kwargs = ("run_name", "output", "project_title", "devices", "safe_mode", "save")
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
+    write_seg = False
     default_mirror_axes = ()
     model_manager = None
     keys_preproc = "L,E,S,O,Norm,Dtype"
@@ -118,14 +129,92 @@ class _DetInferer(BaseInferer):
         self.bind_transforms(self.preprocess_transforms_dict)
 
     def set_postprocess_tfms_keys(self):
-        self.postprocess_tfms_keys = ",".join(
-            k for k in self.keys_postproc.split(",") if self.save or k != "Sav"
+        parts = self.keys_postproc.split(",")
+        if not self.save:
+            parts.remove("Sav")
+        keys = ",".join(parts)
+        if "K" in self.postprocess_transforms_dict:
+            keys = keys.replace(",Sav", ",K,Sav")
+        view_key = self.views_save_key()
+        self.postprocess_tfms_keys = keys + view_key
+
+    @cached_property
+    def output_writer(self):
+        from det3d.inference.post import SaveDetOutputd
+
+        names = self.view_names()
+        full_scan = not self.stored_input
+        writer = SaveDetOutputd(
+            output_dir=self.output_folder,
+            run_w="",
+            run_p=self.run_name,
+            write_seg=self.write_seg,
+            view_names=names,
+            full_scan=full_scan,
         )
+        return writer
+
+    def add_output_transforms(self):
+        if self.save:
+            self.postprocess_transforms_dict["Sav"] = self.output_writer
+            keep_organ = self.organ_keep is not None
+            if self.write_seg and keep_organ:
+                self.postprocess_transforms_dict["K"] = self.organ_keep
+            if self.keeps_views:
+                names = self.view_names()
+                self.postprocess_transforms_dict["SaV"] = SaveTTAViewsd(
+                    keys=[TTA_VIEWS_KEY],
+                    output_dir=self.output_folder,
+                    view_names=names,
+                    score_kind=self.view_score_kind,
+                )
+
+    def final_path(self, image):
+        if self.write_seg:
+            path = super().final_path(image)
+        else:
+            from det3d.inference.post import det_output_paths
+
+            _, path, _ = det_output_paths(self.output_folder, image)
+        return path
+
+    def maybe_filter_images(self, imgs, overwrite=False):
+        inputs = listify(imgs)
+        paths = [Path(img) for img in inputs]
+        if overwrite:
+            return paths
+        todo = []
+        for img in paths:
+            final = self.final_path(img)
+            if not final.exists():
+                todo.append(img)
+        return todo
+
+    def markup_paths(self, image):
+        from det3d.inference.markups import markup_paths
+        from det3d.inference.post import det_output_paths
+
+        _, _, roi = det_output_paths(self.output_folder, image)
+        paths = markup_paths(roi)
+        return paths
+
+    def segmentation_names(self):
+        return ()
 
     def check_plan_compatibility(self):
         pass
 
     def prepare_data(self, data, collate_fn=img_bbox_collated):
+        if collate_fn is None:
+            full_scans = []
+            for case in data:
+                image = case["image"]
+                meta = full_meta_from_image(image)
+                bbox = full_volume_bounding_box(image)
+                prepared = dict(case, source_image=meta["filename_or_obj"], full_meta=meta, bounding_box=bbox)
+                full_scans.append(prepared)
+            data = full_scans
+            collate_fn = full_scan_collated
         super().prepare_data(data, collate_fn=collate_fn)
 
     def image_on_model_device(self, batch, device):
@@ -136,7 +225,12 @@ class RetinaUNetInferer(_DetInferer):
     tile_overrides = {}
     arch_name = "RetinaUNet"
     model_manager = RetinaUNetManager
-    keys_postproc = "Pack,SqL,InvP,Lab,InvPreBox"
+    keys_postproc = "Pack,SqL,InvP,Lab,InvPreBox,Sav"
+    write_seg = True
+
+    def segmentation_names(self):
+        name = self.params["configs"]["model_params"].get("class_name")
+        return (name,)
 
     @classmethod
     def settings_lines(cls, stage, configs, ckpt, digest, mode="whole-scan"):
@@ -163,6 +257,7 @@ class RetinaUNetInferer(_DetInferer):
             "Lab": SegToLabeld(),
             "InvPreBox": InvPreprocessBoxd(box_key=self.box_keys()),
         }
+        self.add_output_transforms()
         self.bind_transforms(self.postprocess_transforms_dict)
 
     def validate_mirrors(self, axes, save_views):
@@ -584,12 +679,10 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
 
     @staticmethod
     def transform_box(box, centre_transform):
-        """Transform all eight exclusive XYZXYZ voxel-edge corners between two grids."""
-        from det3d.inference.post import _box_corners, apply_affine_row_points, box_from_corner_points
+        from det3d.inference.post import transform_voxel_box
 
-        corners = _box_corners(box).numpy() - 0.5
-        points = apply_affine_row_points(corners, centre_transform) + 0.5
-        return box_from_corner_points(points)
+        bounds = transform_voxel_box(box, centre_transform)
+        return bounds
 
     def prepare_case(self, case_id, image_path, preprocess):
         """Keep the input affine before padding or resampling."""
@@ -926,7 +1019,7 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
 class RetinaNetInferer(_DetInferer):
     arch_name = "RetinaNet"
     model_manager = RetinaNetManager
-    keys_postproc = "Pack,SqL,InvPreBox"
+    keys_postproc = "Pack,SqL,InvPreBox,Sav"
 
     @classmethod
     def settings_lines(cls, stage, configs, ckpt, digest, mode="whole-scan"):
@@ -957,6 +1050,7 @@ class RetinaNetInferer(_DetInferer):
             "SqL": SqueezeListofListsd(keys=["bounding_box"]),
             "InvPreBox": InvPreprocessBoxd(),
         }
+        self.add_output_transforms()
         self.bind_transforms(self.postprocess_transforms_dict)
 
     def predict_inner(self, batch):
@@ -982,20 +1076,16 @@ class RetinaUNetInfererPT(RetinaUNetInferer):
     def create_postprocess_transforms(self, preprocess_transform):
         from fran.transforms.inferencetransforms import MakeWritabled
 
-        from det3d.inference.post import PackRetinaUNetPredsd, SaveDetOutputd, SegToLabeld
+        from det3d.inference.post import PackRetinaUNetPredsd, SegToLabeld
 
         self.postprocess_transforms_dict = {
             "Pack": PackRetinaUNetPredsd(),
             "SqL": SqueezeListofListsd(keys=["bounding_box"]),
             "Lab": SegToLabeld(),
             "W": MakeWritabled(keys=["pred"]),
-            "Sav": SaveDetOutputd(
-                output_dir=self.output_folder,
-                run_w="",
-                run_p=self.run_name,
-                write_seg=True,
-            ),
         }
+        if self.save:
+            self.postprocess_transforms_dict["Sav"] = self.output_writer
         self.bind_transforms(self.postprocess_transforms_dict)
 
 # %%

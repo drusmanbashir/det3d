@@ -59,7 +59,8 @@ def patch_predict(self, data, collate_fn=None):
                                         "merged_scores": torch.ones(1)}))
         batch["pred_box"], batch["pred_label"], batch["pred_score"] = BOXES.clone(), torch.zeros(1), torch.tensor([0.7])
         batches.append(batch)
-        path = self.final_path(dat["image"].meta["filename_or_obj"])
+        source = dat["image"].meta["filename_or_obj"]
+        path = H.final_prediction_path(self.output_folder, source)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("patch")
     return batches
