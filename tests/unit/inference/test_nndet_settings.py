@@ -153,16 +153,14 @@ emit(dict(effective(inf), explicit_tta=explicit.num_tta,
 
 
 def test_merge_plan_beside_pinned_stem_and_lookup_ignores_it(tmp_path):
-    """inference_run.md Acceptance 9 (artifact half): setup loads `inference_plans/<stem>_whole-scan.json`;
-    fran's checkpoint lookup returns only the checkpoint. MUTATION: the old `inference_plan_<sha>_<mode>.json`
-    beside the checkpoint -> the plan is not found, merge falls back to model_iou 0.1 and this reds."""
+    """A pinned snapshot uses its own plan and stays the only checkpoint."""
     code = f'''
 from fran.trainers.helpers import run_checkpoints
 ckpt = write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}),
                  merge={SOTA_MERGE!r}, name="epoch0047-snapshot.ckpt")
 inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", ckpt=ckpt)
 inf.setup()
-emit(dict(effective(inf), plan=str(inf.winners_path("whole-scan").relative_to(ckpt.parent)),
+emit(dict(effective(inf), plan=str(inf.winners_path().relative_to(ckpt.parent)),
           lookup=[p.name for p in run_checkpoints("SOTA")]))
 '''
     out = run_case(tmp_path, code)
@@ -200,8 +198,7 @@ emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(1
           plan=str(ckpt.parent / "inference_plans" / "last_whole-scan.json")))
 '''
     out = run_case(tmp_path, code)
-    assert out["missing"] == (f"BARE: merge plan {out['plan']} missing and validation data for fold 0 not on this host; "
-                              "ship it with the checkpoint")
+    assert out["missing"] == f"Missing merge plan {out['plan']}. Run detector.fit_merge_plan()"
     assert out["tile"] == {"score_thresh": 0, "nms_thresh": 0.6, "detections_per_img": 100, "topk_candidates": 10000, "remove_small_boxes": 0.01}
     assert len(out["cap"]) == 100
     assert out["merge"] == {"model_score_thresh": 0.0, "model_iou": 0.1, "model_topk": 1000}
@@ -213,10 +210,12 @@ def test_override_changes_one_field(tmp_path):
 ckpt = write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r})
 base = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc")
 base.setup()
-inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", tile_nms_thresh=0.5, fit_merge_plan=False)
-inf.setup()
-stale = effective(inf)["merge"]
-plan = base.winners_path("whole-scan")
+inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", tile_nms_thresh=0.5)
+import pytest
+with pytest.raises(ValueError, match="stale") as error:
+    inf.setup()
+stale = str(error.value)
+plan = base.winners_path()
 record = json.loads(plan.read_text())
 record["tile_settings"]["nms_thresh"] = 0.5
 plan.write_text(json.dumps(record))
@@ -227,7 +226,8 @@ emit(dict(base=effective(base), given=effective(inf), stale=stale,
     out = run_case(tmp_path, code)
     expected = dict(out["base"], tile=dict(out["base"]["tile"], nms_thresh=0.5))
     assert out["given"] == expected
-    assert out["stale"] == {"model_score_thresh": 0.0, "model_iou": 0.1, "model_topk": 1000}  # no fit, no matching plan: nnDetection defaults
+    assert "last_whole-scan.json" in out["stale"]
+    assert "detector.fit_merge_plan()" in out["stale"]
     assert out["nms_above"] == [0.8, 0.9]
 
 
@@ -286,3 +286,70 @@ def test_prepare_model_reapplies_tile_settings_after_reload(monkeypatch):
     assert vars(second).items() >= expected.items()
     assert inf.inferer.with_coord
     assert (inf.inferer.overlap, inf.inferer.sw_batch_size) == (0.25, 3)
+
+
+def test_direct_patch_prediction_requires_cascade_plan(tmp_path):
+    code = f'''
+import pytest
+from det3d.inference.cascade import DetSegBBoxCascadeInferer
+
+ckpt = write_run("RUN", configs(), merge={SOTA_MERGE!r})
+cascade = DetSegBBoxCascadeInferer.__new__(DetSegBBoxCascadeInferer)
+cascade.W = SimpleNamespace(model=object())
+cascade.P = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidc")
+cascade.P.prepare_for_cascade()
+expected = ckpt.parent / "inference_plans" / "last_cascade.json"
+with pytest.raises(FileNotFoundError) as error:
+    cascade.patch_prediction([])
+assert not hasattr(cascade.W, "model")
+assert not hasattr(cascade.P, "model")
+assert str(expected) in str(error.value)
+assert "cascade.fit_merge_plan()" in str(error.value)
+expected.write_text("{{")
+with pytest.raises(ValueError, match="Invalid merge plan") as invalid:
+    cascade.patch_prediction([])
+assert str(expected) in str(invalid.value)
+assert "cascade.fit_merge_plan()" in str(invalid.value)
+assert not hasattr(cascade.P, "model")
+emit(str(error.value))
+'''
+    error = run_case(tmp_path, code)
+    assert "Missing merge plan" in error
+
+
+def test_settings_report_reads_without_setup_or_writes(tmp_path):
+    code = f'''
+from det3d.inference.cascade import DetSegBBoxCascadeInferer
+from fran.run.inference import resolved_settings as report
+from unittest.mock import Mock
+
+config = configs()
+ckpt = write_run("RUN", config)
+report.pinned_checkpoint = lambda run: ckpt
+report.run_organ = lambda run, configs: "lung"
+B.BaseInferer.prepare_model = Mock()
+plan = ckpt.parent / "inference_plans" / "last_cascade.json"
+plan.parent.mkdir()
+digest = hashlib.sha256(ckpt.read_bytes()).hexdigest()
+record = dict(mode="cascade", tile_settings=DEFAULT_TILE, parameters={SOTA_MERGE!r}, checkpoint_sha256=digest)
+def snapshot():
+    return {{p: p.stat().st_mtime_ns for p in ckpt.parent.rglob("*")}}
+def check(status, expected_paths):
+    before = snapshot()
+    lines, paths = report.stage_lines("primary", "RUN", DetSegBBoxCascadeInferer)
+    assert before == snapshot()
+    assert paths == expected_paths
+    assert status in lines[-1], lines
+    assert plan.name in lines[-1]
+    B.BaseInferer.prepare_model.assert_not_called()
+
+check("missing", [ckpt])
+plan.write_text("{{")
+check("invalid", [ckpt])
+plan.write_text(json.dumps(dict(record, checkpoint_sha256="wrong")))
+check("stale", [ckpt])
+plan.write_text(json.dumps(record))
+check("batched_weighted_nms_model", [ckpt, plan])
+emit(True)
+'''
+    assert run_case(tmp_path, code)

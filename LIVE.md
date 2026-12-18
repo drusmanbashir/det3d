@@ -4,7 +4,7 @@
 
 FRAN uses `compute_steps_for_sliding_window()` with `tile_step_size = 1 - patch_overlap` and `compute_gaussian()` with nnU-Net's peak scaling. It keeps its configured tile batch size and accumulation dtype. In `safe_mode`, batches run on GPU and stitch on CPU. [Sliding-window implementation](../fran/fran/inference/sliding_window.py) · [nnU-Net helpers](../nnUNet/nnunetv2/inference/sliding_window_prediction.py#L12)
 
-det3d selects its coordinate-aware sliding-window engine in `_DetInferer`. Its fitted Retina U-Net box-merge migration is a separate step. [Detector engine](det3d/inference/patch.py#L39)
+det3d selects its coordinate-aware sliding-window engine in `_DetInferer`. The Retina U-Net cascade selects the box merge from the training plan. [Detector engine](det3d/inference/patch.py#L39)
 
 ## FRAN inference rulings
 
@@ -37,17 +37,14 @@ Compare one loaded checkpoint per model, with the same patch size, nominal overl
 
 **LITS-EERIE, verified from `last.ckpt` and the live resolver.** `NVSEG-CT` localises the liver. `CascadeInferer` crops the CT and `PatchInferer` runs the `ResUNet` (`resenc`) network through FRAN’s MONAI sliding window. The checkpoint records nnU-Net augmentation and loss as training settings. The cascade never calls `TotalSegInferer` for this default route. [best_runs.yaml:46](/s/fran_storage/conf/best_runs.yaml#L46) · [cascade.py:35](../fran/fran/inference/cascade.py#L35) · [cascade.py:250](../fran/fran/inference/cascade.py#L250) · [create_network.py:81](../fran/fran/architectures/create_network.py#L81) · [base.py:621](../fran/fran/inference/base.py#L621)
 
-## Detection plan switch (proposed)
+## Detection plan switch
 
-**Propose `plans.use_nn_inference` in the detection workbook.** Save the selected plan's boolean as `configs.plan_train.use_nn_inference`. A blank cell or an older checkpoint without the field means `False`. An explicit inference override takes precedence, so LIDC-PANGS can opt in with its checkpoint intact.
+The [detection workbook](../fran/configurations/experiment_configs_det.xlsx) stores `plans.use_nn_inference` in `configs.plan_train.use_nn_inference`. A blank cell or an absent field means `True`. An explicit `DetSegBBoxCascadeInferer(use_nn_inference=...)` argument takes precedence.
 
-| Checked workbook keys | What they select today |
-| --- | --- |
-| FRAN `model_params.arch`, `plans.encoder` | Model architecture. FRAN's workbook defaults to `ResUNet`. |
-| FRAN `loss_params.loss_fn`, `plans.loss_fn` | Training loss. Defaults to `nnunet`. Some plans use `bicc` loss. |
-| det3d `model_params.arch`, `data_params.inference_tta`, `postprocess` | Architecture, mirror count, and box filtering. The workbook defaults to `retinaunet` and TTA 0. |
+- `True` selects `RetinaUNetNNDetInferer`. It requires a valid fitted plan even for a single tile or an unmirrored scan. A missing, stale or invalid plan stops prediction with the absolute path and fit call.
+- `False` selects `RetinaUNetInferer` with plain tile merging. RetinaNet ignores the switch.
 
-None selects the inference path. The cascade and lung runner already use the same Retina U-Net network with different box merging. Use architecture to validate support for the selected path. [FRAN workbook](../fran/configurations/experiment_configs.xlsx) · [Detection workbook](../fran/configurations/experiment_configs_det.xlsx) · [Checkpoint loader](../fran/fran/inference/helpers.py#L185)
+Call `detector.fit_merge_plan()` for whole scans or `cascade.fit_merge_plan()` for localiser crops. The post-training sweep uses full scans for `source` and stored crops for `lbd`. See [merge fitting](docs/integration/6-inference.md#66-parameter-sweep).
 
 ## Class responsibilities
 
@@ -56,13 +53,13 @@ None selects the inference path. The cascade and lung runner already use the sam
 | [FRAN `BaseInferer`](../fran/fran/inference/base.py#L133) | Selects its nnU-Net-style segmentation sliding window and runs the model callback for each tile batch. |
 | [FRAN `CascadeInferer`](../fran/fran/inference/cascade.py#L182) | Runs the localiser, crops the CT, calls the patch inferer, and restores outputs to the full scan. The localiser and patch inferer take their settings from their own checkpoints. |
 | [det3d `_DetInferer`](det3d/inference/patch.py#L38) | Selects the coordinate-aware detector engine. Shares detector input transforms and batching. |
-| [`RetinaUNetInferer`](det3d/inference/patch.py#L133) | Runs Retina U-Net. With `True`, use nnDetection's box ensembler with the fitted merge parameters, including crops that fit in one tile. Fold [`RetinaUNetNNDetInferer`](det3d/inference/patch.py#L482) into this class. |
-| [`RetinaNetInferer`](det3d/inference/patch.py#L734) | Runs MONAI RetinaNet. Reject `True` with a clear message until there is a supported rule for this model. |
-| [det3d cascade classes](det3d/inference/cascade.py#L38) | Choose RetinaNet for boxes or Retina U-Net for boxes and segmentation. The patch inferer applies the switch. |
-| [`RetinaUNetInfererPT`](det3d/inference/patch.py#L776) · [`DetLBDRunner`](det3d/inference/lbd.py#L12) | Read and save preprocessed crops. Candidate for a saved-crop input mode after the shared Retina U-Net path works. |
+| [`RetinaUNetInferer`](det3d/inference/patch.py) | Runs Retina U-Net and merges tiles without a fitted plan. |
+| [`RetinaUNetNNDetInferer`](det3d/inference/patch.py) | Fits, validates and applies the whole-scan or cascade plan for nnDetection merging. |
+| [`RetinaNetInferer`](det3d/inference/patch.py) | Runs MONAI RetinaNet with its saved box filters. |
+| [det3d cascade classes](det3d/inference/cascade.py) | Select the detector and supply localiser crops. |
+| [`RetinaUNetInfererPT`](det3d/inference/patch.py) · [`DetLBDRunner`](det3d/inference/lbd.py) | Read and save preprocessed crops. |
 
 ## Order
 
 1. **FRAN first.** Verify the nnU-Net starts and Gaussian weights, safe-mode CPU stitching, early label conversion, saved views, and output shape and affine. Keep FRAN's per-organ component cleanup. [Tile starts](../nnUNet/nnunetv2/inference/sliding_window_prediction.py#L37) · [FRAN cleanup transforms](../fran/fran/inference/base.py#L264)
-2. **det3d second.** Apply the proposed detection flag inside `RetinaUNetInferer`. Use one unflipped view when TTA is off so nnDetection applies the ensemble parameters even on one tile. Keep the fitted merge file tied to the exact checkpoint and report the parameters actually used. Preserve the post-fit sweep and explicit opt-in for lung callers. The upstream predictor used in full-volume validation is a reuse candidate once its outputs match the cascade's geometry and view handling. [Current merge paths](det3d/inference/patch.py#L373) · [Validation predictor](det3d/inference/retinaunet_nifti.py#L124)
-3. **Verify before trimming.** With `False`, reproduce existing outputs. With `True`, confirm LIDC-PANGS uses its matching whole-scan parameters on one-tile and multi-tile crops, and compare against upstream replay. Its fitted limit is 100 boxes, so check effective parameters and box coordinates, including after padding and inverse transforms. Compare the migrated lung runner on two held-out cases and explain differences from applying the previously bypassed merge. [LIDC-PANGS merge file](/s/fran_storage/checkpoints/lidc/det3d/LIDC-PANGS/checkpoints/inference_plans/epoch0047-snapshot_whole-scan.json)
+2. **det3d.** Verify the fitted cascade merge on single-tile and multi-tile crops, including identity-only inference, padding and inverse transforms. Use the whole-scan plan for the separate lung experiment.

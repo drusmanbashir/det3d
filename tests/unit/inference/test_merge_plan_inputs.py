@@ -141,26 +141,30 @@ def collector(tmp_path, oom_at):
     inf.case_properties = lambda batch: {}
     inf.write_ground_truth = write_gt
     inf.predict_inner = predict
-    inf.check_cohort = lambda cases, pred_dir, gt_dir: None
-    refs = tmp_path / "refs"
+    inf.setup_for_collection = lambda: None
+    inf.preprocess_compose = None
+    refs = tmp_path / "references"
     refs.mkdir()
     for case_id in ("a", "b"):
         (refs / f"{case_id}.json").write_text('{"boxes": []}')
-    return inf, calls, refs
+    cases = {key: f"{key}.nii.gz" for key in ("a", "b")}
+    states = tmp_path / "states"
+    gt = tmp_path / "gt"
+    return inf, calls, (cases, states, gt, refs, {2: 0})
 
 
 def test_out_of_memory_halves_tile_batch_and_rerun_skips_done_cases(tmp_path):
-    inf, calls, refs = collector(tmp_path, oom_at={8})
-    inf.collect_states({"a": "a.nii.gz", "b": "b.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0}, None)
+    inf, calls, inputs = collector(tmp_path, oom_at={8})
+    inf.collect_states(*inputs)
     assert calls == [("a", 8), ("a", 4), ("b", 4)] and inf.inferer.sw_batch_size == 4
-    inf.collect_states({"a": "a.nii.gz", "b": "b.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0}, None)
+    inf.collect_states(*inputs)
     assert len(calls) == 3
 
 
 def test_out_of_memory_at_batch_1_raises(tmp_path):
-    inf, calls, refs = collector(tmp_path, oom_at={8, 4, 2, 1})
+    inf, calls, inputs = collector(tmp_path, oom_at={8, 4, 2, 1})
     with pytest.raises(torch.cuda.OutOfMemoryError):
-        inf.collect_states({"a": "a.nii.gz"}, tmp_path / "states", tmp_path / "gt", refs, {2: 0}, None)
+        inf.collect_states(*inputs)
     assert [batch for _, batch in calls] == [8, 4, 2, 1]
 
 

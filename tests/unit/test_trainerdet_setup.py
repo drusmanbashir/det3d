@@ -48,10 +48,10 @@ def test_fit_runs_merge_plan_stage_on_last_checkpoint(tmp_path, rank_zero, arch,
             built.append(("merge_plan_stage", case_ids))
             return {"mode": "cascade"}
 
-        def winners_path(self, mode):
-            built.append(("winners_path", mode))
+        def winners_path(self):
+            built.append("winners_path")
             folder = last.parent / "inference_plans"
-            path = folder / f"last_{mode}.json"
+            path = folder / "last_cascade.json"
             return path
 
     with patch.object(Trainer, "fit", autospec=True) as fit, patch("det3d.inference.patch.RetinaUNetNNDetInferer", Inferer):
@@ -60,5 +60,5 @@ def test_fit_runs_merge_plan_stage_on_last_checkpoint(tmp_path, rank_zero, arch,
     expected = []
     if staged:
         kwargs = dict(project_title="lidc", devices=[1], ckpt=last)
-        expected = [("RUN", kwargs), ("merge_plan_stage", None), ("winners_path", "cascade")]
+        expected = [("RUN", kwargs), ("merge_plan_stage", None), "winners_path"]
     assert built == expected

@@ -17,7 +17,9 @@ def inferer(tmp_path):
     inf = RetinaUNetNNDetInferer.__new__(RetinaUNetNNDetInferer)
     inf.plan = {"fg_labels": [1, 2, 3]}
     inf.mirror_axes = ()
+    inf.merge_overrides = {}
     inf.merge_settings = {}
+    inf.merge_plan = None
     inf.tile_overrides = {}
     inf.source_checkpoint = tmp_path / "last.ckpt"
     torch.save({"epoch": 1}, inf.source_checkpoint)
@@ -61,11 +63,13 @@ def test_multiclass_sweep_and_reload(inferer, tmp_path):
     np.savez(gt, boxes=[BOX], classes=[2])
 
     inferer.sweep(["case"], pred_dir, tmp_path, {1: 0, 2: 1, 3: 2})
-    path = inferer.winners_path("whole-scan")
+    path = inferer.winners_path()
     raw = path.read_text()
     record = json.loads(raw)
     assert record["parameters"]["ensemble_nms_fn"] == "wbc_nms_no_label_ensemble"
-    inferer.load_winners()
+    inferer.merge_plan = None
+    inferer.merge_settings = {}
+    inferer.read_merge_plan()
     assert inferer.merge_settings["ensemble_nms_fn"] is wbc_nms_no_label_ensemble
 
 
@@ -77,7 +81,7 @@ def write_fitted_plan(inferer, merge_name):
     params["ensemble_nms_fn"] = merge_name
     record = dict(checkpoint_sha256=inferer.checkpoint_sha256, mode="whole-scan",
                   tile_settings=inferer.tile_settings, parameters=params)
-    path = inferer.winners_path("whole-scan")
+    path = inferer.winners_path()
     path.parent.mkdir()
     raw = json.dumps(record)
     path.write_text(raw)
@@ -85,7 +89,7 @@ def write_fitted_plan(inferer, merge_name):
 
 def test_multiclass_loads_legacy_per_class_merge(inferer):
     write_fitted_plan(inferer, "batched_wbc_ensemble")
-    inferer.load_winners()
+    inferer.read_merge_plan()
     ensembler = ensemble_one_object(inferer, [0, 2])
     _, scores, labels = inferer.merge_tta_views(ensembler)
     expected_scores = torch.tensor([0.4, 0.9])
@@ -97,4 +101,4 @@ def test_one_class_plan_rejects_label_free_merge(inferer):
     inferer.plan["fg_labels"] = [1]
     write_fitted_plan(inferer, "wbc_nms_no_label_ensemble")
     with pytest.raises(ValueError, match="ensemble_nms_fn=.*wbc_nms_no_label_ensemble"):
-        inferer.load_winners()
+        inferer.read_merge_plan()
