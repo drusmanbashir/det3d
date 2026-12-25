@@ -5,10 +5,11 @@ LBD input needs no localiser. Helpers live in _infer_common.py; the cascade
 classes are also used by fran/run/inference/infer.py.
 """
 import argparse
+from dataclasses import replace
 from pathlib import Path
 
 from fran.inference.helpers import parse_member
-from fran.run.inference.infer import det_cascade_inferer_cls
+from fran.run.inference.infer import build_inferer, det_cascade_inferer_cls, resolve_inference_spec
 from det3d.inference.lbd import DetLBDRunner
 
 from det3d.run.inference._infer_common import (
@@ -25,7 +26,27 @@ def resolve_lbd_pt_paths(lbd_folder, case_ids=None):
     return sorted(folder.glob("*.pt"))
 
 
+def member_spec(run, args):
+    spec = resolve_inference_spec(run=run, localiser=args.run_w)
+    if spec.localiser and (args.localiser_labels or args.lung_localiser):
+        labels = resolve_localiser_labels(args)
+        localiser = spec.localiser._replace(labels=labels)
+        spec = replace(spec, localiser=localiser)
+    return spec
+
+
 def main(args):
+    if len(args.run_p) > 1:
+        specs = [member_spec(run, args) for run in args.run_p]
+        input_images = resolve_input_images(args.folder, args.dataset)
+        inferer = build_inferer(
+            specs, args.gpus, args.output, safe_mode=args.safe_mode, save=args.save,
+            patch_overlap=args.patch_overlap, save_localiser=False, debug=args.debug,
+        )
+        inferer.run(input_images, overwrite=args.overwrite, chunksize=args.chunksize)
+        return
+
+    args.run_p, = args.run_p
     if args.lbd_folder is not None:
         pt_paths = resolve_lbd_pt_paths(args.lbd_folder, args.case_ids)
         runner = DetLBDRunner(
@@ -62,8 +83,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Cascade detection inference: TotalSeg localiser + RetinaNet or RetinaUNet on localiser crop."
     )
-    parser.add_argument("--run-p", required=True, type=parse_member, metavar="MEMBER",
-                        help="Detection run, RUN@CKPTSTEM or comma-separated folds.")
+    parser.add_argument("--run-p", required=True, type=parse_member, nargs="+", metavar="MEMBER",
+                        help="Space-separated members, each a run, RUN@CKPTSTEM or comma-separated folds.")
     parser.add_argument("--run-w", default=None, help="FRAN or NVSEG-* localiser run id.")
     parser.add_argument(
         "--localiser-labels",
@@ -81,7 +102,7 @@ if __name__ == "__main__":
     source.add_argument("--dataset", nargs="+")
     source.add_argument(
         "--lbd-folder",
-        help="Pre-cropped LBD .pt folder; runs RetinaUNetInfererPT directly (no localiser).",
+        help="Single member only. Pre-cropped LBD .pt folder; runs RetinaUNetInfererPT directly (no localiser).",
     )
     parser.add_argument(
         "--case-ids",

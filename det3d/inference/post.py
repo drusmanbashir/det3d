@@ -5,6 +5,7 @@ import nibabel as nib
 import numpy as np
 import torch
 from det3d.managers.data.collate import adjust_boxes_for_pad
+from det3d.inference.lbd_pt import full_volume_bounding_box
 from det3d.inference.markups import save_inference_markups
 from det3d.utils.bbox_sidecar import save_inference_sidecar
 from fran.transforms.inferencetransforms import TokenFolderLayout
@@ -391,6 +392,43 @@ class SaveDetOutputd(MapTransform):
         self.box_key = box_key
         self.label_key = label_key
         self.score_key = score_key
+
+    @staticmethod
+    def box_path(folder, image):
+        _, path, _ = det_output_paths(folder, image)
+        return path
+
+    @staticmethod
+    def collect(item):
+        keys = ("pred_box", "pred_score", "pred_label")
+        result = {key: item[key].cpu() for key in keys}
+        result["full_meta"] = item["full_meta"]
+        return result
+
+    @staticmethod
+    def fuse(image, members):
+        """Cluster image-space boxes once per scan. The unused tile overlap map needs only its shape."""
+        import nndet.compat  # noqa: F401
+        from nndet.inference.ensembler.detection import BoxEnsemblerSelective
+
+        params = BoxEnsemblerSelective.get_default_parameters()
+        meta = members[0]["full_meta"]
+        shape = meta["spatial_shape"]
+        properties = {"shape": shape}
+        with torch.device("meta"):
+            merger = BoxEnsemblerSelective(properties, params)
+            grid = torch.empty(shape)
+        boxes = [member["pred_box"][:, [0, 1, 3, 4, 2, 5]] for member in members]
+        scores = [member["pred_score"] for member in members]
+        labels = [member["pred_label"] for member in members]
+        weights = [torch.ones_like(score) for score in scores]
+        fused, scores, labels = merger.process_ensemble(boxes, scores, labels, weights)
+        boxes = fused[:, [0, 1, 4, 2, 3, 5]]
+        labels = labels.long()
+        bbox = full_volume_bounding_box(grid)
+        result = dict(source_image=image, full_meta=meta, bounding_box=bbox,
+                      pred_box=boxes, pred_score=scores, pred_label=labels)
+        return result
 
     def __call__(self, data):
         d = dict(data)

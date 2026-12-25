@@ -16,6 +16,7 @@ from det3d.geometry.nndet_boxes import from_nndet, offset_nndet_xyxyzz_boxes, to
 from det3d.inference.lbd_pt import full_volume_bounding_box
 from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM, merge_plan_identity, reference_records, validation_cases
 from det3d.inference.mirror_tta import inference_tta, resolve_mirror_axes, tta_count
+from det3d.inference.post import SaveDetOutputd
 from det3d.inference.transforms import LoadInferImaged
 from monai.data.box_utils import batched_nms
 from det3d.managers.retinanet import RetinaNetManager
@@ -58,6 +59,7 @@ class _DetInferer(BaseInferer):
     build_kwargs = ("run_name", "output", "devices", "safe_mode", "save")
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
+    box_output = SaveDetOutputd
     write_seg = False
     default_mirror_axes = ()
     model_manager = None
@@ -128,6 +130,8 @@ class _DetInferer(BaseInferer):
         parts = self.keys_postproc.split(",")
         if not self.save:
             parts.remove("Sav")
+        if self.return_probabilities and self.write_seg:
+            parts.remove("Lab")
         keys = ",".join(parts)
         if "K" in self.postprocess_transforms_dict:
             keys = keys.replace(",Sav", ",K,Sav")
@@ -136,8 +140,6 @@ class _DetInferer(BaseInferer):
 
     @cached_property
     def output_writer(self):
-        from det3d.inference.post import SaveDetOutputd
-
         names = self.view_names()
         full_scan = not self.stored_input
         writer = SaveDetOutputd(

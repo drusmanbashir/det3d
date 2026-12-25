@@ -45,6 +45,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
     keys_postproc = "SqL,Off,BoxR,Sav"
     keys_postproc_safe = keys_postproc  # boxes only: safe mode changes nothing
 
+    box_output = SaveDetOutputd
     write_seg = False
 
     @classmethod
@@ -136,6 +137,9 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         })
 
     def set_postprocess_tfms_keys(self):
+        if self.return_probabilities and self.write_seg:
+            self.postprocess_tfms_keys = "SqL,MR,F,R,Off,BoxR"
+            return
         self.postprocess_tfms_keys = _finalize_postproc_keys(
             self.keys_postproc,
             self.keys_postproc_safe,
