@@ -69,14 +69,14 @@ def patch_predict(self, data, collate_fn=None):
 B.BaseInferer.predict_postprocess = patch_predict
 write_run("RUN-N", plan("pn", "nodes", mode="source"))
 write_run("RUN-D", dict(plan("pd", "lidc", remapping_source=NODULES_TO_2), fg_labels=[1, 2]), arch=ARCH)
-En = CLS("RUN-N", "RUN-D", [1], OUT, devices=[0], project_title="tproj", save_localiser=True)
+En = CLS("RUN-N", "RUN-D", [1], OUT, devices=[0], save_localiser=True)
 if ARCH == "retinanet":
     En.output_writer.score_min = 0.75
 En.W.predict_postprocess = localiser_predict.__get__(En.W)
 if ARCH == "retinaunet":
     # The synthetic checkpoint represents a detector that has already fitted its cascade plan.
     patch = En.P
-    merge = patch.merge_plan_path(patch.source_checkpoint, "cascade")
+    merge = patch.winners_path()
     merge.parent.mkdir()
     merge.write_text(json.dumps({
         "mode": "cascade",

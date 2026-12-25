@@ -47,7 +47,9 @@ def make_inferer(num_tta, cls=RetinaUNetInferer):  #AI
     inf = cls.__new__(cls)
     net = ToyNet()
     net.register_parameter("anchor", torch.nn.Parameter(torch.zeros(1)))
-    inf.model = SimpleNamespace(net=net, plan={"patch_size": SHAPE}, eval=net.eval)
+    inf.states = [net.state_dict()]
+    inf.loaded_state = None
+    inf.model = SimpleNamespace(net=net, load_state_dict=net.load_state_dict, plan={"patch_size": SHAPE}, eval=net.eval)
     if cls is RetinaUNetNNDetInferer:
         inf.plan = {"fg_labels": [1]}
         inf.merge_settings = {}
@@ -90,6 +92,38 @@ def test_tta_on_matches_nndet_ensembler():  #AI
     assert torch.equal(scores, ref_s)
     assert torch.equal(labels, ref_l.long())
     assert boxes.shape[0] >= 1
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("save_views", [False, True])
+def test_two_folds_stitch_probabilities_and_merge_all_mirrors_once(save_views):
+    inf = make_inferer(8, RetinaUNetNNDetInferer)
+    inf.save_views = save_views
+    inf.states = [{"anchor": torch.tensor([score])} for score in (0.25, 0.75)]
+    net = inf.model.net
+    predict = net.inference_step
+    calls = []
+
+    def step(data):
+        result = predict(data)
+        result["pred_seg"] = data * net.anchor
+        return result
+
+    def capture(merge):
+        calls.append(list(merge.model_results))
+        return RetinaUNetNNDetInferer.merge_tta_views(inf, merge)
+
+    net.inference_step = step
+    inf.merge_tta_views = capture
+    vol = volume()
+    batch = {"image": vol}
+    seg, boxes, scores, labels = inf.run_swi(vol, batch)
+    if save_views:
+        assert len(batch["pred_view_boxes"]) == 8
+    expected = [f"model{m}_t{t}" for m in range(2) for t in range(8)]
+    assert calls == [expected]
+    assert torch.equal(seg, vol * 0.5)
+    assert len(boxes) == len(scores) == len(labels) > 0
 
 
 def test_tta_off_unchanged():  #AI

@@ -7,7 +7,6 @@ from det3d.inference.patch import RetinaNetInferer, RetinaUNetInferer, RetinaUNe
 from det3d.inference.post import BoxRd, Offd, SaveDetOutputd, det_output_paths
 from fran.inference import helpers
 from fran.inference.cascade import CascadeInferer as FranCascadeInferer
-from fran.trainers import pinned_checkpoint
 from fran.transforms.inferencetransforms import SqueezeListofListsd
 from monai.data.meta_tensor import MetaTensor
 from utilz.imageviewers import ImageMaskBboxViewer
@@ -42,8 +41,7 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
     """Localiser bbox → det patch → full-volume boxes (RetinaNet)."""
 
     PatchInfererCls = RetinaNetInferer
-    build_kwargs = ("run_w", "run_p", "localiser_labels", "output", "save_localiser", "safe_mode", "devices", "save",
-                    "project_title")
+    build_kwargs = ("run_w", "run_p", "localiser_labels", "output", "save_localiser", "safe_mode", "devices", "save")
     keys_postproc = "SqL,Off,BoxR,Sav"
     keys_postproc_safe = keys_postproc  # boxes only: safe mode changes nothing
 
@@ -54,16 +52,16 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         return cls.PatchInfererCls
 
     @classmethod
-    def settings_lines(cls, stage, configs, ckpt, digest):
+    def settings_lines(cls, stage, configs, ckpts, digests):
         detector = cls.detector_cls(configs)
-        settings = detector.settings_lines(stage, configs, ckpt, digest, mode="cascade")
+        settings = detector.settings_lines(stage, configs, ckpts, digests, mode="cascade")
         return settings
 
     @cached_property
     def output_writer(self):
         views = self.P.view_names()
         writer = SaveDetOutputd(
-            output_dir=self.output_folder, run_w=self.run_w, run_p=self.run_p,
+            output_dir=self.output_folder, run_w=self.run_w, run_p=self.run_name,
             write_seg=self.write_seg, view_names=views,
         )
         return writer
@@ -89,18 +87,14 @@ class DetBBoxCascadeInferer(FranCascadeInferer):
         return imgs
 
     def setup_patch_inferer(self):
-        ckpt = pinned_checkpoint(self.run_p)
         output = helpers.stage_folder(self.output, self.run_p)
         detector = self.PatchInfererCls(
             run_name=self.run_p,
-            ckpt=ckpt,
             output=output,
-            project_title=self.project_title,
             devices=self.devices,
             patch_overlap=self.patch_overlap,
             bs=self.bs,
             safe_mode=self.safe_mode,
-            params=self.params,
             debug=self.debug,
             save=False,
             mirror_axes=self.mirror_axes,
@@ -197,7 +191,7 @@ class DetSegBBoxCascadeInferer(DetBBoxCascadeInferer):
         return helpers.final_prediction_path(self.output_folder, image)
 
     def decollate_case(self, batch):
-        case = {self.run_p: helpers.channel_first(batch["pred"].detach().cpu())}
+        case = {self.run_name: helpers.channel_first(batch["pred"].detach().cpu())}
         if helpers.TTA_VIEWS_KEY in batch:
             case[helpers.TTA_VIEWS_KEY] = helpers.channel_first(batch[helpers.TTA_VIEWS_KEY].detach().cpu())
         return case
@@ -224,7 +218,7 @@ if __name__ == "__main__":
     localiser = helpers.resolve_localiser("lung", "NVSEG-CT")
     En = DetSegBBoxCascadeInferer(
         run_w=localiser.run, localiser_labels=localiser.labels, run_p="LIDC-PANGS",
-        project_title="lidc", devices=[0], safe_mode=True, patch_overlap=0.5,
+        devices=[0], safe_mode=True, patch_overlap=0.5,
         mirror_axes=(), use_nn_inference=True, save=True,
     )
     preds = En.run([ct], chunksize=1, overwrite=True, localiser_overwrite=False)

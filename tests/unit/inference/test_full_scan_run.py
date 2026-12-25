@@ -12,12 +12,14 @@ from det3d.geometry.nndet_boxes import to_nndet
 from det3d.inference.lbd_pt import full_volume_bounding_box
 from det3d.inference.patch import RetinaNetInferer, RetinaUNetInferer, RetinaUNetNNDetInferer
 from fran.inference.cascade import img_bbox_collated
+from monai.apps.detection.utils.box_selector import BoxSelector
 
 
 class StubNet(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.weight = torch.nn.Parameter(torch.zeros(1))
+        self.box_selector = BoxSelector()
         self.calls = 0
 
     def xyz_box(self):
@@ -49,7 +51,9 @@ def cpu_loader(loader, move_to_device):
 
 def prepare_model(self):
     net = StubNet()
-    self.model = SimpleNamespace(net=net, detector=net, parameters=net.parameters,
+    self.states = [net.state_dict()]
+    self.loaded_state = self.states[0]
+    self.model = SimpleNamespace(net=net, detector=net, parameters=net.parameters, load_state_dict=net.load_state_dict,
                                  eval=net.eval, plan=self.plan, val_patch_size=self.plan["patch_size"])
     self.fabric = SimpleNamespace(setup_dataloaders=cpu_loader)
 
@@ -160,6 +164,77 @@ out = True
 """
 
 
+FOLDS = """
+import nibabel as nib
+from det3d.geometry.nndet_boxes import to_nndet
+from det3d.inference.patch import RetinaNetInferer, RetinaUNetInferer
+from monai.apps.detection.utils.box_selector import BoxSelector
+
+
+class FoldNet(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.zeros(1))
+        self.box_selector = BoxSelector()
+
+    def xyz_box(self):
+        shift = 4 * float(self.weight)
+        return torch.tensor([[shift, 0, 0, shift + 3, 3, 3]])
+
+    def inference_step(self, image):
+        foreground = torch.full_like(image[:, :1], 3 * float(self.weight))
+        scores = torch.cat([torch.ones_like(foreground), foreground], dim=1)
+        return dict(pred_boxes=[to_nndet(self.xyz_box())], pred_labels=[torch.zeros(1, dtype=torch.long)],
+                    pred_scores=[torch.tensor([0.9])], pred_seg=scores)
+
+    def set_sliding_window_inferer(self, **settings):
+        pass
+
+    def forward(self, images, use_inferer):
+        return [dict(box=self.xyz_box(), label=torch.zeros(1, dtype=torch.long), label_scores=torch.tensor([0.9]))]
+
+
+def prepare_model(self):
+    net = FoldNet()
+    self.states = [{"weight": torch.tensor([float(fold)])} for fold in range(len(self.runs))]
+    net.load_state_dict(self.states[0])
+    self.loaded_state = self.states[0]
+    self.model = SimpleNamespace(net=net, detector=net, parameters=net.parameters, load_state_dict=net.load_state_dict,
+                                 eval=net.eval, plan=self.plan, val_patch_size=self.plan["patch_size"])
+    self.fabric = SimpleNamespace(setup_dataloaders=lambda loader, move_to_device: loader)
+
+
+B.BaseInferer.prepare_model = prepare_model
+B.BaseInferer.run_with_memory_plan = lambda self, image, predict: predict(image)
+root = PREDS.parent
+root.mkdir()
+source = root / "lidc_001.nii.gz"
+nib.save(nib.Nifti1Image(np.ones((8, 8, 8), dtype=np.float32), np.eye(4)), source)
+train = plan("pd", "lidc", mode="source", fg_labels=[1])
+train["intensity_properties"] = {"percentile_00_5": 0, "percentile_99_5": 1}
+ARCH = "retinanet" if CLASS == "RetinaNetInferer" else "retinaunet"
+for run in ("RUN-A", "RUN-B"):
+    write_run(run, train, arch=ARCH)
+output = root / "out"
+det = globals()[CLASS](("RUN-A", "RUN-B"), output=output, devices="cpu", save=True)
+paths = det.run([source])
+payload = json.loads((output / "lidc" / "lidc_001.json").read_text())
+out = dict(boxes=len(payload["predictions"]))
+if ARCH == "retinaunet":
+    out["foreground"] = int(nib.load(paths[0]).get_fdata().sum())
+"""
+
+
+@pytest.mark.parametrize("cls", ["RetinaNetInferer", "RetinaUNetInferer"])
+def test_fold_ensemble_pools_every_fold(tmp_path, cls):
+    """Fold 0 predicts one box and no foreground, fold 1 a disjoint box and strong foreground: the ensemble keeps
+    both boxes and Retina U-Net segments the whole scan from the fold mean."""
+    out = run_case(tmp_path, f"CLASS = {cls!r}\n" + FOLDS)
+    assert out["boxes"] == 2
+    if cls == "RetinaUNetInferer":
+        assert out["foreground"] == 512
+
+
 @pytest.mark.parametrize("cls", ["RetinaNetInferer", "RetinaUNetInferer", "RetinaUNetNNDetInferer"])
 def test_full_scan_run(tmp_path, cls):
     views = cls == "RetinaUNetNNDetInferer"
@@ -180,6 +255,7 @@ out = []
 for arch, training_plan in [("retinaunet", source), ("retinaunet", plain), ("retinaunet", localised),
                             ("retinanet", source), ("unet", source)]:
     write_run("RUN-D", training_plan, arch=arch)
+    infer.load_params.cache_clear()
     spec = infer.resolve_inference_spec(run="RUN-D")
     out.append(spec.inferer_cls.__name__)
     if arch.startswith("retina") and training_plan["mode"] == "source":

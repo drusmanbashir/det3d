@@ -24,8 +24,11 @@ def inferer(tmp_path):
     inf.merge_settings = {}
     inf.merge_plan = None
     inf.tile_overrides = {}
-    inf.source_checkpoint = tmp_path / "last.ckpt"
-    torch.save({"epoch": 1}, inf.source_checkpoint)
+    inf.ckpts = [tmp_path / "last.ckpt"]
+    inf.states = []
+    inf.loaded_state = None
+    inf.epochs = []
+    torch.save({"epoch": 1, "state_dict": {}}, inf.ckpts[0])
     return inf
 
 
@@ -69,6 +72,7 @@ def test_multiclass_sweep_and_reload(inferer, tmp_path):
     path = inferer.winners_path()
     raw = path.read_text()
     record = json.loads(raw)
+    assert record["epoch"] == 1
     assert record["parameters"]["ensemble_nms_fn"] == "wbc_nms_no_label_ensemble"
     inferer.merge_plan = None
     inferer.merge_settings = {}

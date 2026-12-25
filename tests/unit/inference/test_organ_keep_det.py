@@ -46,7 +46,7 @@ import fran.inference.helpers as H
 BLANK = dict(remapping_source=None, remapping_lbd_rbd=None, remapping_whole=None, remapping_imported=None,
              imported_folder=None, merge_imported_labels=None, expand_by=0, fg_indices_exclude=None, spacing="auto")
 PREDS = Path(COMMON_PATHS["cold_storage_folder"]) / "predictions"
-B.Project = H.Project = lambda project_title: SimpleNamespace(project_title=project_title, predictions_folder=PREDS)
+H.Project = lambda project_title: SimpleNamespace(project_title=project_title, predictions_folder=PREDS)
 torch.cuda.is_available = lambda: True  # BaseInferer's construction guard; every device below is the CPU
 NODULES_TO_2 = "{1:1,2:2,3:2,4:2,5:2,6:2}"
 
@@ -95,7 +95,7 @@ def image(shape):
 
 def cascade(cls, safe):
     write_run("RUN-N", plan("pn", "nodes", mode="source"))
-    En = cls("RUN-N", "RUN-D", localiser_labels=[1], output=PREDS.parent / "out", devices=[0], project_title="tproj",
+    En = cls("RUN-N", "RUN-D", localiser_labels=[1], output=PREDS.parent / "out", devices=[0],
              safe_mode=safe, save=False)
     En.create_and_set_postprocess_transforms()
     return En

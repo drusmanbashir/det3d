@@ -88,7 +88,7 @@ flowchart TB
 
 **Rationale.** Weighted Box Clustering was proposed because predictions from tiling, test-time augmentation and ensembling need consolidating, and the prior knowledge about the expected number of predictions at a position "is used to down-weight" the score for views that "did not contribute at least one box to the cluster" (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Sec. 3.2); nnDetection adopts it (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, Empirical Parameters). In one 2D lung-CT example with 100 box predictions from 4 mirror settings and 5 epochs, WBC left one false positive, whereas NMS left several with scores as high as 83% (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Fig. 4). No other ablation of WBC against NMS was found.
 
-**det3d today.** The nnDetection ensembler fuses views from one checkpoint. By default, one foreground label uses `batched_wbc_ensemble`. Multiple foreground labels use `wbc_nms_no_label_ensemble`, which clusters within each class, then suppresses overlapping boxes regardless of class. The surviving box keeps its own score and label. Fitted plans use the recorded merge function.
+**det3d today.** One nnDetection ensembler collects a slot `model{m}_t{t}` for each fold and mirror view. It fuses all slots once with Weighted Box Clustering and keeps all surviving clusters. Segmentation probabilities are averaged across views and folds. By default, one foreground label uses `batched_wbc_ensemble`. Multiple foreground labels use `wbc_nms_no_label_ensemble`, which clusters within each class, then suppresses overlapping boxes regardless of class. The surviving box keeps its own score and label. Fitted plans use the recorded merge function.
 
 **Home.** `RetinaUNetNNDetInferer.merge_tta_views` in `D/inference/patch.py`.
 
@@ -126,9 +126,11 @@ Starting from the current inference settings, `BoxSweeper` replays the saved pre
 
 **Rationale.** nnDetection ensembles the five cross-validation models for the final prediction and gives no reason of its own (Baumgartner 2021, [nnDetection](https://arxiv.org/abs/2106.00817), Sec. 2, nnDetection application). nnU-Net states that the five models serve as an ensemble "to further increase the robustness of our models" (Isensee 2018, [nnU-Net](https://arxiv.org/abs/1809.10486), Sec. 2.4), and Retina U-Net states that "ensembling over multiple selected epochs is able to reduce noise effects" in validation-based model selection (Jaeger 2020, [Retina U-Net](https://arxiv.org/abs/1811.08661), Sec. 3.2). For LUNA16, each case is predicted by its own fold's model because the challenge protocol uses each subset as the test set of one fold (Setio 2017, [LUNA16](https://arxiv.org/abs/1612.08012), Sec. 3.2).
 
-**det3d today.** One run id, one checkpoint.
+**det3d today.** Pass one run or comma-separated folds to `--run-p`. Each run uses its pinned checkpoint or `last.ckpt`, with an explicit snapshot selected by `RUN@CKPTSTEM`. Retina U-Net loads one state dictionary per fold into the same network. Each validation scan contributes only its held-out fold's mirror slots to a single pooled sweep per mode.
 
-**Home.** No natural home. Depends on 5.7.
+Single runs keep `<stem>_<mode>.json`. Fold plans use `ensemble_<digest12>_<mode>.json` beside the alphabetically first run in `inference_plans/`. The digest is SHA-256 of the concatenated sorted checkpoint SHA-256 strings. Each plan records those hashes and applies to either `cascade` or `whole-scan`.
+
+**Home.** `RetinaUNetNNDetInferer.run_swi` and `fit_merge_plan` in `D/inference/patch.py`, with `validation_cases` and `merge_plan_identity` in `D/inference/merge_plan.py`.
 
 ## 6.8 Restore to image space
 

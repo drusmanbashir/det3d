@@ -57,7 +57,7 @@ C.pinned_checkpoint = C.load_params = stop
 def attempt(cls, run_w):
     before = len(LOADS)
     try:
-        cls(run_w, "RUN-D", [1], PREDS.parent / "out", devices=[0], project_title="tproj")
+        cls(run_w, "RUN-D", [1], PREDS.parent / "out", devices=[0])
     except Exception as e:
         return [type(e).__name__, str(e), len(LOADS) - before]
 
@@ -102,7 +102,7 @@ args = SimpleNamespace(run_w="NVSEG-CT", run_p="RUN-D", localiser_labels=None, l
 labels = IC.resolve_localiser_labels(args)
 out = dict(labels=labels, reference=reference)
 for cls in (DetSegBBoxCascadeInferer, DetBBoxCascadeInferer):
-    En = cls("NVSEG-CT", "RUN-D", labels, PREDS.parent / "out", devices=[0], project_title="tproj")
+    En = cls("NVSEG-CT", "RUN-D", labels, PREDS.parent / "out", devices=[0])
     bbox = En.extract_fg_bboxes([{"image": MetaTensor(torch.zeros(1), meta={"filename_or_obj": str(PREDS.parent / "lidc_001.nii.gz")})}])[0]
     out[cls.__name__] = dict(stage=type(En.W).__name__, labels=En.W.labels, bbox=[[s.start, s.stop] for s in bbox])
 out["prompts"] = prompts

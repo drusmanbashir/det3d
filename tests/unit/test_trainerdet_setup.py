@@ -59,6 +59,6 @@ def test_fit_runs_merge_plan_stage_on_last_checkpoint(tmp_path, rank_zero, arch,
     assert fit.call_args.kwargs == {"ckpt_path": "resume.ckpt"}
     expected = []
     if staged:
-        kwargs = dict(project_title="lidc", devices=[1], ckpt=last)
+        kwargs = dict(devices=[1])
         expected = [("RUN", kwargs), ("merge_plan_stage", None), "winners_path"]
     assert built == expected

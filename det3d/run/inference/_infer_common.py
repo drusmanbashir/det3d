@@ -9,7 +9,7 @@ from fran.configs.best_runs import run_organ
 from fran.data.dataregistry import DS
 from fran.inference.helpers import load_params, resolve_localiser
 from fran.trainers import pinned_checkpoint
-
+from utilz.listify import listify
 
 
 def default_run_w(run_p=None):
@@ -45,7 +45,9 @@ def resolve_localiser_labels(args):
     if args.lung_localiser:
         organ = "lung"
     else:
-        params = load_params(pinned_checkpoint(args.run_p))
-        organ = run_organ(args.run_p, params["configs"])
+        runs = listify(args.run_p)
+        ckpt = pinned_checkpoint(runs[0])
+        params = load_params(ckpt)
+        organ = run_organ(runs[0], params["configs"])
     localiser = resolve_localiser(organ, run_w)
     return list(localiser.labels)

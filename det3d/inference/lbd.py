@@ -15,27 +15,23 @@ class DetLBDRunner:
     def __init__(
         self,
         run_p,
-        project_title=None,
         devices=(0,),
         patch_overlap=None,
         safe_mode=False,
-        params=None,
         debug=False,
         pred_run_p=None,
         save=True,
     ):
         self.run_p = run_p
-        self.pred_run_p = pred_run_p if pred_run_p is not None else f"{run_p}-lbd"
         self.P = RetinaUNetInfererPT(
             run_name=run_p,
-            project_title=project_title,
             devices=devices,
             patch_overlap=patch_overlap,
             safe_mode=safe_mode,
-            params=params,
             debug=debug,
             save=save,
         )
+        self.pred_run_p = pred_run_p if pred_run_p is not None else f"{self.P.run_name}-lbd"
         self.predictions_folder = self.P.project.predictions_folder
         self.P.output = self.output_folder
 
@@ -108,7 +104,6 @@ if __name__ == "__main__":
 # SECTION:-------------------- LIDC LBD — 1 runner -----------------------------------------------------------------------
     R = DetLBDRunner(
         run_p=run_p,
-        project_title=project_title,
         devices=devices,
         patch_overlap=patch_overlap,
         safe_mode=safe_mode,
@@ -173,7 +168,6 @@ if __name__ == "__main__":
 # SECTION:-------------------- LIDC LBD — 3 full run (optional save) ---------------------------------------------------
     R_save = DetLBDRunner(
         run_p=run_p,
-        project_title=project_title,
         devices=devices,
         patch_overlap=patch_overlap,
         safe_mode=safe_mode,

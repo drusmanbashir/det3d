@@ -24,7 +24,6 @@ class StubRetinaNet(Built, RetinaNetInferer):
 
 
 def _inferer(cls, patch_cls, plan_train, use_nn_inference, monkeypatch):
-    monkeypatch.setattr(cascade, "pinned_checkpoint", lambda run: f"/ckpt/{run}.ckpt")
     monkeypatch.setattr(cascade, "RetinaUNetNNDetInferer", StubNNDet)
     inf = cls.__new__(cls)
     monkeypatch.setattr(cls, "PatchInfererCls", patch_cls)
@@ -34,7 +33,6 @@ def _inferer(cls, patch_cls, plan_train, use_nn_inference, monkeypatch):
     inf.run_p = "RUN-P"
     inf.mirror_axes = None
     inf.output = None
-    inf.project_title = "lidc"
     inf.devices = [0]
     inf.patch_overlap = None
     inf.safe_mode = False

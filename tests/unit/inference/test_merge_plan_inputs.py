@@ -147,7 +147,9 @@ def collector(tmp_path, oom_at):
     refs.mkdir()
     for case_id in ("a", "b"):
         (refs / f"{case_id}.json").write_text('{"boxes": []}')
-    cases = {key: f"{key}.nii.gz" for key in ("a", "b")}
+    inf.states = [{}]
+    inf.loaded_state = None
+    cases = {key: {"image": f"{key}.nii.gz", "member": 0} for key in ("a", "b")}
     states = tmp_path / "states"
     gt = tmp_path / "gt"
     return inf, calls, (cases, states, gt, refs, {2: 0})

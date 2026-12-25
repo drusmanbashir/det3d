@@ -43,6 +43,9 @@ def stub_model(self):
     self.model.net = Net()
     self.model.net.weight = torch.nn.Parameter(torch.zeros(1))
     self.model.plan = {"patch_size": [16, 16, 8]}
+    self.states = [{"net.weight": torch.tensor([float(i)])} for i, run in enumerate(self.runs)]
+    self.loaded_state = None
+    self.epochs = [60] * len(self.runs)
     self.fabric = SimpleNamespace(setup_dataloaders=lambda dl, move_to_device: dl)
 
 
@@ -88,7 +91,7 @@ def save(epoch):
 
 
 def make_inferer():
-    inf = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt,
+    inf = P.RetinaUNetNNDetInferer("RUN", devices="cpu",
                         mirror_axes=None if TTA else ())
     return inf
 '''
@@ -126,7 +129,7 @@ with patch.object(P.RetinaUNetNNDetInferer, "fit_merge_plan") as fit:
     assert settings["model_iou"] == record["parameters"]["model_iou"]
     other.merge_plan_stage()
     axes = () if TTA else None
-    mirrored = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=axes)
+    mirrored = P.RetinaUNetNNDetInferer("RUN", devices="cpu", mirror_axes=axes)
     mirrored.setup()
     fit.assert_not_called()
 sha = save(61)
@@ -243,7 +246,7 @@ def check_reference(case_id, records, properties, label_map, gt_dir):
 
 
 P.RetinaUNetNNDetInferer.write_ground_truth = staticmethod(check_reference)
-inf = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
+inf = P.RetinaUNetNNDetInferer("RUN", devices="cpu", mirror_axes=())
 record = inf.merge_plan_stage(case_ids=["a", "b"])
 assert seen == [2.5, 3.5]
 assert record["case_ids"] == ["a", "b"]
@@ -257,7 +260,7 @@ assert saved["case_ids"] == ["a", "b"]
 assert saved["checkpoint_sha256"] == hashlib.sha256(ckpt.read_bytes()).hexdigest()
 assert not (artifact.parent / "last_whole-scan.json").exists()
 folder.rename(folder.with_name("moved"))
-other = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidcproj", ckpt=ckpt, mirror_axes=())
+other = P.RetinaUNetNNDetInferer("RUN", devices="cpu", mirror_axes=())
 other.merge_plan_stage()
 assert seen == [2.5, 3.5]
 '''
@@ -363,5 +366,35 @@ assert result["case_ids"] == ["a", "free"]
 assert result["mode"] == "cascade"
 assert inf.save_states == folder / "other"
 assert (ckpt.parent / "inference_plans" / "last_cascade.json").is_file()
+'''
+    run_stage(tmp_path, code)
+
+
+def test_pool_folds_with_only_the_held_out_network_per_case(tmp_path):
+    code = "TTA = 8\n" + SOURCE_CODE
+    code += '''
+sha0 = save(60)
+ckpt = ckpt.parents[2] / "RUN1" / "checkpoints" / "last.ckpt"
+ckpt.parent.mkdir(parents=True)
+configs["dataset_params"]["fold"] = 1
+sha1 = save(61)
+inf = P.RetinaUNetNNDetInferer(("RUN", "RUN1"), devices="cpu")
+slots = {}
+save_state = inf.save_ensembler_state
+def capture(merge):
+    case = merge.properties["case_id"]
+    slots[case] = (inf.model.net.weight.item(), list(merge.model_results))
+    save_state(merge)
+inf.save_ensembler_state = capture
+record = inf.fit_merge_plan()
+views = [f"model0_t{i}" for i in range(8)]
+assert slots == {"a": (0, views), "free": (0, views), "train": (1, views)}
+assert record["member_sha256"] == sorted([sha0, sha1])
+assert record["case_ids"] == ["a", "free", "train"]
+other = P.RetinaUNetNNDetInferer(("RUN1", "RUN"), devices="cpu")
+assert inf.winners_path() == other.winners_path()
+assert other.read_merge_plan()["checkpoint_sha256"] == record["checkpoint_sha256"]
+other.prepare_for_cascade()
+assert other.winners_path() != inf.winners_path()
 '''
     run_stage(tmp_path, code)

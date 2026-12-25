@@ -1,5 +1,6 @@
 """Validation-fold inputs and reference boxes for the det3d merge-plan stage."""
 
+from hashlib import sha256
 from pathlib import Path
 
 import SimpleITK as sitk
@@ -8,10 +9,31 @@ from fran.data.dataregistry import DS
 from fran.utils.folder_names import FolderNames
 from label_analysis.geometry_itk import LabelMapGeometryITK
 from utilz.itk_sitk import monai_to_sitk_image
+from utilz.listify import listify
 
 from det3d.geometry.lmg import voxel_start_size_to_xyzxyz
 
 DUSTING_THRESHOLD_MM = 1.0  # label_analysis dust: PCA major axis below it is removed, flat blobs kept
+
+
+def merge_plan_identity(ckpts, mode, digests):
+    """Store the plan beside the alphabetically first run. Keep single-checkpoint plan names."""
+    if mode not in ("whole-scan", "cascade"):
+        raise ValueError(f"mode={mode!r}, expected 'whole-scan' or 'cascade'")
+    ckpt = min(ckpts, key=lambda path: path.parents[1].name)
+    members = sorted(digests)
+    if len(members) == 1:
+        ckpt = ckpt.resolve()
+        stem = ckpt.stem
+        digest = members[0]
+    else:
+        joined = "".join(members)
+        data = joined.encode()
+        checksum = sha256(data)
+        digest = checksum.hexdigest()
+        stem = f"ensemble_{digest[:12]}"
+    path = ckpt.parent / "inference_plans" / f"{stem}_{mode}.json"
+    return path, digest
 
 
 def validation_cases(project, plan, fold, stored_input=False, case_ids=None):
@@ -19,7 +41,12 @@ def validation_cases(project, plan, fold, stored_input=False, case_ids=None):
     if not project.db.is_file():
         raise FileNotFoundError(f"fold database {project.db}")
     datasources = parse_excel_datasources(plan["datasources"])
-    _, validation_ids = project.get_train_val_case_ids(fold, datasources)
+    owners = {}
+    folds = listify(fold)
+    for index, number in enumerate(folds):
+        _, ids = project.get_train_val_case_ids(number, datasources)
+        owners.update(dict.fromkeys(ids, index))
+    validation_ids = list(owners)
     if case_ids is not None:
         requested_ids = list(case_ids)
         unknown_ids = set(requested_ids)
@@ -40,6 +67,8 @@ def validation_cases(project, plan, fold, stored_input=False, case_ids=None):
             cases[case_id] = dict(image=image, lm=lm, remapping={})
     else:
         cases = source_cases(project, plan, datasources, validation_ids)
+    for case_id, case in cases.items():
+        case["member"] = owners[case_id]
     missing = [str(p) for case in cases.values() for p in (case["image"], case["lm"]) if not p.is_file()]
     if not cases or missing:
         raise FileNotFoundError(f"fold {fold}: {len(cases)} cases, missing files {missing[:5]}")

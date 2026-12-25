@@ -143,11 +143,10 @@ class TrainerDet(Trainer):
         from det3d.inference.patch import RetinaUNetNNDetInferer
 
         checkpoint_dir = Path(self.trainer.checkpoint_callback.dirpath)
-        ckpt = checkpoint_dir / "last.ckpt"
-        run = ckpt.parents[1].name
+        run = checkpoint_dir.parent.name
         device = self.trainer.strategy.root_device
         devices = [device.index] if device.type == "cuda" else "cpu"
-        inferer = RetinaUNetNNDetInferer(run, project_title=self.project.project_title, devices=devices, ckpt=ckpt)
+        inferer = RetinaUNetNNDetInferer(run, devices=devices)
         inferer.merge_plan_stage(case_ids=case_ids)
         path = inferer.winners_path()
         return path

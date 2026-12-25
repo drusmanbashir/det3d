@@ -14,9 +14,10 @@ import numpy as np
 import torch
 from det3d.geometry.nndet_boxes import from_nndet, offset_nndet_xyxyzz_boxes, to_nndet
 from det3d.inference.lbd_pt import full_volume_bounding_box
-from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM, reference_records, validation_cases
+from det3d.inference.merge_plan import DUSTING_THRESHOLD_MM, merge_plan_identity, reference_records, validation_cases
 from det3d.inference.mirror_tta import inference_tta, resolve_mirror_axes, tta_count
 from det3d.inference.transforms import LoadInferImaged
+from monai.data.box_utils import batched_nms
 from det3d.managers.retinanet import RetinaNetManager
 from det3d.managers.retinaunet import RetinaUNetManager
 from det3d.utils.tensor import plain_tensor
@@ -26,6 +27,7 @@ from fran.inference.helpers import (
     TTA_VIEWS_KEY,
     channel_first,
     full_meta_from_image,
+    load_params,
     mirror_view_combos,
     mirror_view_name,
     sha256,
@@ -53,7 +55,7 @@ class _DetInferer(BaseInferer):
     """Detection on full scans, localiser crops or stored LBD crops."""
 
     sliding_window_class = SlidingWindowInferer  # detector box callbacks consume MONAI tile coordinates
-    build_kwargs = ("run_name", "output", "project_title", "devices", "safe_mode", "save")
+    build_kwargs = ("run_name", "output", "devices", "safe_mode", "save")
     arch_name = "base"
     stored_input = False  # True: inputs come from the preprocessed store (LBD .pt)
     write_seg = False
@@ -74,13 +76,10 @@ class _DetInferer(BaseInferer):
     def __init__(
         self,
         run_name,
-        project_title=None,
         patch_overlap=None,
         devices=(0,),
         safe_mode=False,
         save=False,
-        params=None,
-        ckpt=None,
         debug=False,
         mirror_axes=None,
         save_views=False,
@@ -92,14 +91,11 @@ class _DetInferer(BaseInferer):
         cprint(f"Setting up {self.arch_name} Det patch inference", color="red", bold=True)
         super().__init__(
             run_name=run_name,
-            project_title=project_title,
             patch_overlap=patch_overlap,
             devices=devices,
             safe_mode=safe_mode,
             save=save,
             save_channels=False,
-            params=params,
-            ckpt=ckpt,
             debug=debug,
             keys_preproc=self.keys_preproc,
             keys_postproc=self.keys_postproc,
@@ -233,7 +229,7 @@ class RetinaUNetInferer(_DetInferer):
         return (name,)
 
     @classmethod
-    def settings_lines(cls, stage, configs, ckpt, digest, mode="whole-scan"):
+    def settings_lines(cls, stage, configs, ckpts, digests, mode="whole-scan"):
         axes = cls.default_mirror_axes
         views = 2 ** len(axes)
         lines = [f"{stage}.tta: {views} (default, mirror_axes {axes})"]
@@ -388,9 +384,10 @@ class RetinaUNetInferer(_DetInferer):
         return self.filter_boxes(boxes, probs, labels, weights, spatial)
 
     def needs_swi(self, img):
+        """Folds fuse inside run_swi, so a fold ensemble always takes it."""
         patch_size = [int(v) for v in self.model.plan["patch_size"]]
         spatial = tuple(int(v) for v in img.shape[-3:])
-        return any(s > p for s, p in zip(spatial, patch_size))
+        return len(self.states) > 1 or any(s > p for s, p in zip(spatial, patch_size))
 
     def forward_tile(self, img):
         x = img.unsqueeze(0)
@@ -399,10 +396,10 @@ class RetinaUNetInferer(_DetInferer):
             pred = self.model.net.inference_step(x)
         return pred
 
-    def start_merge(self, batch, spatial):
+    def start_merge(self, batch, spatial, count):
         return []
 
-    def swi_predictor(self, win_data, unravel_slice, *, merge):
+    def swi_predictor(self, win_data, unravel_slice, *, merge, model_index):
         device_type = win_data.device.type
         mixed_precision = device_type == "cuda"
         with torch.autocast(device_type, enabled=mixed_precision):
@@ -430,14 +427,23 @@ class RetinaUNetInferer(_DetInferer):
         return seg, boxes, scores, labels
 
     def run_swi(self, img, batch):
+        """Run every fold through one merge: tile boxes of all folds feed it, segmentation is the fold mean."""
         spatial = tuple(img.shape[-3:])
-        merge = self.start_merge(batch, spatial)
-        predictor = partial(self.swi_predictor, merge=merge)
-        if self.keeps_views:
-            device = torch.device("cpu")
-            seg = self.inferer(inputs=img, network=predictor, device=device)
-        else:
-            seg = self.inferer(inputs=img, network=predictor)
+        states = batch.get("fold_states", self.states)
+        merge = self.start_merge(batch, spatial, len(states))
+        for m in self.members(states):
+            predictor = partial(self.swi_predictor, merge=merge, model_index=m)
+            if self.keeps_views:
+                prediction = self.inferer(inputs=img, network=predictor, device="cpu")
+            else:
+                prediction = self.inferer(inputs=img, network=predictor)
+            prediction = prediction.cpu()
+            if m == 0:
+                seg = prediction
+            else:
+                seg += prediction
+            del prediction
+        seg /= len(states)
         result = self.finish_merge(merge, spatial, seg, batch)
         return result
 
@@ -506,7 +512,6 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         **kwargs,
     ):
         super().__init__(run_name, **kwargs)
-        self.source_checkpoint = self.ckpt.resolve()
         self.save_states = save_states
         self.merge_plan = None
         given = dict(score_thresh=tile_score_thresh, nms_thresh=tile_nms_thresh, topk_candidates=topk_candidates,
@@ -539,12 +544,12 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
     def needs_swi(self, img):
         return True
 
-    def start_merge(self, batch, spatial):
+    def start_merge(self, batch, spatial, count):
         properties = self.case_properties(batch)
-        merge = self.make_tta_ensembler(spatial, properties)
+        merge = self.make_tta_ensembler(spatial, properties, count)
         return merge
 
-    def swi_predictor(self, win_data, unravel_slice, *, merge):
+    def swi_predictor(self, win_data, unravel_slice, *, merge, model_index):
         from det3d.inference.mirror_tta import mirror_tta_step
 
         device_type = win_data.device.type
@@ -556,7 +561,7 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         origin_columns = zip(*origins)
         batch = {"tile_origin": list(origin_columns), "data": win_data}
         for t, pred in enumerate(views):
-            merge.model_current = f"model0_t{t}"
+            merge.model_current = f"model{model_index}_t{t}"
             merge.process_batch(result=pred, batch=batch)
         if self.keeps_views:
             view_segs = [view["pred_seg"] for view in views]
@@ -583,7 +588,14 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         batch[TTA_VIEWS_KEY] = torch.cat(ordered_segs, dim=1)
         view_boxes = []
         for t in order:
-            boxes, scores, labels, _ = merge.process_model(f"model0_t{t}")
+            slots = [name for name in merge.model_results if name.endswith(f"_t{t}")]
+            if len(slots) == 1:
+                boxes, scores, labels, _ = merge.process_model(slots[0])
+            else:
+                result = merge.get_case_result(names=slots)
+                boxes = result["pred_boxes"]
+                scores = result["pred_scores"]
+                labels = result["pred_labels"]
             boxes = from_nndet(boxes)
             view_boxes.append((boxes, scores, labels))
         batch["pred_view_boxes"] = view_boxes
@@ -609,8 +621,8 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
                          native_affine=native, model_affine=np.asarray(image.affine).reshape(4, 4))
         return props
 
-    def make_tta_ensembler(self, spatial, properties):
-        """Build one upstream model slot per view, using every effective merge parameter."""
+    def make_tta_ensembler(self, spatial, properties, num_models=1):
+        """Allocate one nnDetection slot per fold and mirror view."""
         import nndet.compat  # noqa: F401
         from nndet.inference.ensembler.detection import BoxEnsemblerSelective
 
@@ -620,8 +632,9 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         properties = dict(properties, shape=spatial)
         ensembler = BoxEnsemblerSelective(properties=properties, parameters=parameters)
         count = max(1, self.num_tta)
-        for t in range(count):
-            ensembler.add_model(name=f"model0_t{t}", model_weight=1.0)
+        for m in range(num_models):
+            for t in range(count):
+                ensembler.add_model(name=f"model{m}_t{t}", model_weight=1.0)
         return ensembler
 
     def nndet_view_combos(self):
@@ -743,7 +756,7 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
             target = gt / f"{case_id}_boxes_gt.npz"
             if case_id not in done or not target.is_file():
                 todo.append(case_id)
-        collect = partial(self.collect_case, references=references, gt=gt, label_map=label_map)
+        collect = partial(self.collect_case, cases=cases, references=references, gt=gt, label_map=label_map)
         previous = self.save_states
         self.save_states = states
         try:
@@ -753,12 +766,12 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
                 if self.merge_mode == "cascade":
                     preprocess = self.stored_preprocess()
                 for case_id in tqdm(todo, unit="scan"):
-                    batch = self.prepare_case(case_id, cases[case_id], preprocess)
+                    batch = self.prepare_case(case_id, cases[case_id]["image"], preprocess)
                     collect(case_id, batch)
             else:
                 groups = chunks(todo, n_sized_chunks=chunksize)
                 for ids in tqdm(groups, unit="chunk"):
-                    images = [cases[key] for key in ids]
+                    images = [cases[key]["image"] for key in ids]
                     data = crops(images)
                     self.collect_crop_states(ids, data, collect)
         finally:
@@ -778,7 +791,7 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
             CascadeInferer.release_model(self)
 
     @torch.inference_mode()
-    def collect_case(self, case_id, batch, origin=None, *, references, gt, label_map):
+    def collect_case(self, case_id, batch, origin=None, *, cases, references, gt, label_map):
         reference = references / f"{case_id}.json"
         raw = reference.read_text()
         records = json.loads(raw)["boxes"]
@@ -789,6 +802,8 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
                 record["bbox_xyzxyz"] = [value - start for value, start in corners]
         properties = self.case_properties(batch)
         self.write_ground_truth(case_id, records, properties, label_map, gt)
+        member = cases[case_id]["member"]
+        batch["fold_states"] = [self.states[member]]
         self.predict_inner(batch)
 
     def merge_plan_stage(self, case_ids=None):
@@ -817,9 +832,8 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         states = stage / "states"
         gt = stage / "gt"
         references = stage / "references"
-        images = {key: case["image"] for key, case in cases.items()}
-        self.collect_states(images, states, gt, references, label_map, crops, chunksize)
-        record = self.sweep(images, states, gt, label_map, dusting_threshold=DUSTING_THRESHOLD_MM)
+        self.collect_states(cases, states, gt, references, label_map, crops, chunksize)
+        record = self.sweep(cases, states, gt, label_map, dusting_threshold=DUSTING_THRESHOLD_MM)
         shutil.rmtree(stage)
         cprint(f"{self.run_name}: merge-plan stage {stage.name} done, tile batch {self.inferer.sw_batch_size}, "
                f"{record['metric']}={record['score']:.4f}", color="cyan")
@@ -828,7 +842,9 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
     def open_merge_stage(self, stored_input, case_ids):
         """Open or resume the stage with this cohort's native reference boxes."""
         path = self.winners_path()
-        fold = self.dataset_params["fold"]
+        params = [load_params(ckpt) for ckpt in self.ckpts]
+        folds = [p["configs"]["dataset_params"]["fold"] for p in params]
+        fold = folds[0] if len(folds) == 1 else folds
         plan = self.params["configs"]["plan_train"]
         try:
             cases = validation_cases(self.project, plan, fold, stored_input=stored_input, case_ids=case_ids)
@@ -874,19 +890,17 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
                              f"GT missing={sorted(expected-gt)}, extra={sorted(gt-expected)}")
 
     @cached_property
-    def checkpoint_sha256(self):
-        return sha256(self.source_checkpoint)
+    def member_sha256(self):
+        hashes = [sha256(ckpt) for ckpt in self.ckpts]
+        return sorted(hashes)
 
-    @staticmethod
-    def merge_plan_path(ckpt, mode):
-        """`<run>/checkpoints/inference_plans/<ckpt stem>_<mode>.json`; mode 'whole-scan' or 'cascade'."""
-        if mode not in ("whole-scan", "cascade"):
-            raise ValueError(f"mode={mode!r}, expected 'whole-scan' or 'cascade'")
-        ckpt = Path(ckpt).resolve()
-        return ckpt.parent / "inference_plans" / f"{ckpt.stem}_{mode}.json"
+    @property
+    def checkpoint_sha256(self):
+        _, digest = merge_plan_identity(self.ckpts, self.merge_mode, self.member_sha256)
+        return digest
 
     def winners_path(self):
-        path = self.merge_plan_path(self.source_checkpoint, self.merge_mode)
+        path, _ = merge_plan_identity(self.ckpts, self.merge_mode, self.member_sha256)
         return path
 
     @staticmethod
@@ -947,18 +961,18 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
 
     def read_merge_plan(self):
         if self.merge_plan is None or self.merge_plan["mode"] != self.merge_mode:
-            path = self.winners_path()
+            path, digest = merge_plan_identity(self.ckpts, self.merge_mode, self.member_sha256)
             record, params = self.read_plan_file(
-                path, self.merge_mode, self.tile_settings, self.checkpoint_sha256, self.plan["fg_labels"]
+                path, self.merge_mode, self.tile_settings, digest, self.plan["fg_labels"]
             )
             self.merge_settings = params | self.merge_overrides
             self.merge_plan = record
         return self.merge_plan
 
     @classmethod
-    def settings_lines(cls, stage, configs, ckpt, digest, mode="whole-scan"):
-        lines, paths = super().settings_lines(stage, configs, ckpt, digest, mode)
-        path = cls.merge_plan_path(ckpt, mode)
+    def settings_lines(cls, stage, configs, ckpts, digests, mode="whole-scan"):
+        lines, paths = super().settings_lines(stage, configs, ckpts, digests, mode)
+        path, digest = merge_plan_identity(ckpts, mode, digests)
         tile = cls.model_manager.inference_tile_settings()
         labels = configs["plan_train"]["fg_labels"]
         try:
@@ -993,15 +1007,18 @@ class RetinaUNetNNDetInferer(RetinaUNetInferer):
         state = sweeper.run_postprocessing_sweep()
         score = float(sweeper._evaluate_value(state)[self.target_metric])
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True).strip()
-        epoch = torch.load(self.source_checkpoint, map_location="cpu", weights_only=False)["epoch"]
+        self.load_weights()
+        epoch = self.epochs[0] if len(self.epochs) == 1 else self.epochs
         parameters = state.copy()
         for key, value in state.items():
             if callable(value):
                 parameters[key] = value.__name__
         axes = list(self.mirror_axes)
         ordered = sorted(case_ids)
+        names = [path.parents[1].name for path in self.ckpts]
         record = dict(
-            checkpoint_sha256=self.checkpoint_sha256, mode=self.merge_mode, epoch=epoch, mirror_axes=axes,
+            checkpoint_sha256=self.checkpoint_sha256, member_sha256=self.member_sha256,
+            member_runs=names, mode=self.merge_mode, epoch=epoch, mirror_axes=axes,
             tile_settings=self.tile_settings, det3d_commit=commit, case_ids=ordered, case_count=len(case_ids),
             label_map=label_map, reference_dusting_threshold_mm=dusting_threshold,
             metric=self.target_metric, score=score, parameters=parameters,
@@ -1024,7 +1041,7 @@ class RetinaNetInferer(_DetInferer):
     keys_postproc = "Pack,SqL,InvPreBox,Sav"
 
     @classmethod
-    def settings_lines(cls, stage, configs, ckpt, digest, mode="whole-scan"):
+    def settings_lines(cls, stage, configs, ckpts, digests, mode="whole-scan"):
         source = "postprocess" if "postprocess" in configs else "plan_train"
         views = inference_tta(configs)
         lines = [f"{stage}.tta: 0 (default, checkpoint {views})"]
@@ -1052,15 +1069,23 @@ class RetinaNetInferer(_DetInferer):
         self.bind_transforms(self.postprocess_transforms_dict)
 
     def predict_inner(self, batch):
+        """Boxes of every fold are pooled and reduced by the detector's own class-wise NMS."""
         img = self.image_on_model_device(batch, next(self.model.parameters()).device)
         detector = self.model.detector
         detector.eval()
         val_input = img.contiguous()
         patch_size = self.model.val_patch_size
         use_inferer = val_input[0, ...].numel() >= int(torch.prod(torch.tensor(patch_size)))
-        with torch.inference_mode():
-            outputs = detector([val_input], use_inferer=use_inferer)
-        batch["raw_pred"] = outputs[0]
+        outputs = []
+        for _ in self.members(self.states):
+            with torch.inference_mode():
+                output = detector([val_input], use_inferer=use_inferer)
+            outputs.append(output[0])
+        pooled = {key: torch.cat([output[key] for output in outputs]) for key in ("box", "label", "label_scores")}
+        selector = detector.box_selector
+        keep = batched_nms(pooled["box"], pooled["label_scores"], pooled["label"], selector.nms_thresh,
+                           box_overlap_metric=selector.box_overlap_metric, max_proposals=selector.detections_per_img)
+        batch["raw_pred"] = {key: value[keep] for key, value in pooled.items()}
         return batch
 
 
@@ -1121,7 +1146,6 @@ if __name__ == "__main__":
 # SECTION:-------------------- LIDC RetinaUNet nifti — 1 setup ----------------------------------------------------------
     D = RetinaUNetInferer(
         run_name=run_p,
-        project_title=project_title,
         devices=devices,
         safe_mode=safe_mode,
         patch_overlap=patch_overlap,
@@ -1170,7 +1194,6 @@ if __name__ == "__main__":
 # SECTION:-------------------- LIDC RetinaUNet LBD .pt — 4 setup --------------------------------------------------------
     D = PatchInfererLBD(
         run_name=run_p,
-        project_title=project_title,
         devices=devices,
         safe_mode=safe_mode,
         patch_overlap=patch_overlap,
@@ -1221,7 +1244,6 @@ if __name__ == "__main__":
 # SECTION:-------------------- LIDC RetinaNet patch — 7 setup -----------------------------------------------------------
     P = PatchInferer(
         run_name=run_p,
-        project_title=project_title,
         devices=devices,
         safe_mode=safe_mode,
         patch_overlap=patch_overlap,

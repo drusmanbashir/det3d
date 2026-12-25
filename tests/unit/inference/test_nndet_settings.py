@@ -34,7 +34,8 @@ import nndet.compat  # noqa: F401
 from nndet.core.retina import BaseRetinaNet
 from det3d.inference import patch as P
 
-B.Project = lambda project_title: SimpleNamespace(project_title=project_title,  # no fold database on this host
+import fran.inference.helpers as H
+H.Project = lambda project_title: SimpleNamespace(project_title=project_title,  # no fold database on this host
                                                  db=Path(COMMON_PATHS["cold_storage_folder"]) / "projects" / project_title / "cases.db")
 torch.cuda.is_available = lambda: True  # BaseInferer's construction guard; every device below is the CPU
 TILE = ("score_thresh", "nms_thresh", "detections_per_img", "topk_candidates", "remove_small_boxes")
@@ -133,10 +134,10 @@ def run_case(tmp_path, code):
 def test_lidc_sota_defaults(tmp_path):
     code = f'''
 write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r})
-inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc")
+inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu")
 inf.setup()
 net = inf.model.net
-explicit = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_axes=(0, 1, 2))
+explicit = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", mirror_axes=(0, 1, 2))
 emit(dict(effective(inf), explicit_tta=explicit.num_tta,
           score=kept(net, [cube(0), cube(100), cube(150)], [0, 0.019, 0.021]),
           nms_below=kept(net, [cube(0), cube(2.6)], [0.9, 0.8]), nms_above=kept(net, [cube(0), cube(2)], [0.9, 0.8]),
@@ -158,7 +159,7 @@ def test_merge_plan_beside_pinned_stem_and_lookup_ignores_it(tmp_path):
 from fran.trainers.helpers import run_checkpoints
 ckpt = write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}),
                  merge={SOTA_MERGE!r}, name="epoch0047-snapshot.ckpt")
-inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", ckpt=ckpt)
+inf = P.RetinaUNetNNDetInferer("SOTA@epoch0047-snapshot", devices="cpu")
 inf.setup()
 emit(dict(effective(inf), plan=str(inf.winners_path().relative_to(ckpt.parent)),
           lookup=[p.name for p in run_checkpoints("SOTA")]))
@@ -173,7 +174,7 @@ def test_explicit_cap_of_1000(tmp_path):
     code = f'''
 write_run("CAP", configs(postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r},
           tile=dict(DEFAULT_TILE, detections_per_img=1000, topk_candidates=2000))
-inf = P.RetinaUNetNNDetInferer("CAP", devices="cpu", project_title="lidc", detections_per_img=1000, topk_candidates=2000)
+inf = P.RetinaUNetNNDetInferer("CAP", devices="cpu", detections_per_img=1000, topk_candidates=2000)
 inf.setup()
 emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(1100)], [0.5] * 1100, shape=(40000, 40000, 40000))))
 '''
@@ -187,12 +188,12 @@ def test_lidca_oils_legacy_checkpoint(tmp_path):
     code = f'''
 ckpt = write_run("BARE", configs(plan_extra={OILS_PLAN!r}, dataset_params={{"fold": 0}}))
 try:
-    P.RetinaUNetNNDetInferer("BARE", devices="cpu", project_title="lidc").setup()
+    P.RetinaUNetNNDetInferer("BARE", devices="cpu").setup()
     missing = None
 except FileNotFoundError as error:
     missing = str(error)
 write_run("OILS", configs(plan_extra={OILS_PLAN!r}), merge={OILS_MERGE!r})
-inf = P.RetinaUNetNNDetInferer("OILS", devices="cpu", project_title="lidc")
+inf = P.RetinaUNetNNDetInferer("OILS", devices="cpu")
 inf.setup()
 emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(120)], [0.5] * 120), missing=missing,
           plan=str(ckpt.parent / "inference_plans" / "last_whole-scan.json")))
@@ -208,9 +209,9 @@ emit(dict(effective(inf), cap=kept(inf.model.net, [cube(20 * i) for i in range(1
 def test_override_changes_one_field(tmp_path):
     code = f'''
 ckpt = write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}), merge={SOTA_MERGE!r})
-base = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc")
+base = P.RetinaUNetNNDetInferer("SOTA", devices="cpu")
 base.setup()
-inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", tile_nms_thresh=0.5)
+inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", tile_nms_thresh=0.5)
 import pytest
 with pytest.raises(ValueError, match="stale") as error:
     inf.setup()
@@ -235,7 +236,7 @@ def test_tta_zero_overlap_zero_and_no_tta_score_filter(tmp_path):
     code = f'''
 write_run("SOTA", configs(dataset_params={{"inference_overlap": 0.5, "inference_tta": 8}}, postprocess={SOTA_POST!r}),
           merge={SOTA_MERGE!r}, axes=())
-inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", project_title="lidc", mirror_axes=(), patch_overlap=0, model_score_thresh=0.3)
+inf = P.RetinaUNetNNDetInferer("SOTA", devices="cpu", mirror_axes=(), patch_overlap=0, model_score_thresh=0.3)
 inf.setup()
 boxes = torch.tensor([cube(0), cube(100)])
 _, scores, _ = inf.filter_boxes(boxes, torch.tensor([0.2, 0.4]), torch.zeros(2), torch.ones(2), (400, 400, 400))
@@ -250,7 +251,7 @@ emit(dict(effective(inf), merged=[round(float(s), 3) for s in scores]))
 def test_retinanet_window_uses_inferer_overlap_and_batch(tmp_path):
     code = '''
 write_run("RNET", configs(plan_extra={"infer_sw_batch_size": 3}, dataset_params={"inference_overlap": 0.4}))
-inf = P.RetinaNetInferer("RNET", devices="cpu", project_title="lidc")
+inf = P.RetinaNetInferer("RNET", devices="cpu")
 inf.setup()
 call = inf.model.detector.calls[-1]
 emit(dict(overlap=call["overlap"], tiles=call["sw_batch_size"], roi=list(call["roi_size"]), inferer=[inf.inferer.overlap, inf.inferer.sw_batch_size]))
@@ -296,7 +297,7 @@ from det3d.inference.cascade import DetSegBBoxCascadeInferer
 ckpt = write_run("RUN", configs(), merge={SOTA_MERGE!r})
 cascade = DetSegBBoxCascadeInferer.__new__(DetSegBBoxCascadeInferer)
 cascade.W = SimpleNamespace(model=object())
-cascade.P = P.RetinaUNetNNDetInferer("RUN", devices="cpu", project_title="lidc")
+cascade.P = P.RetinaUNetNNDetInferer("RUN", devices="cpu")
 cascade.P.prepare_for_cascade()
 expected = ckpt.parent / "inference_plans" / "last_cascade.json"
 with pytest.raises(FileNotFoundError) as error:

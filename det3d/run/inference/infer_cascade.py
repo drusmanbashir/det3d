@@ -8,7 +8,7 @@ from pathlib import Path
 
 from det3d.inference.cascade import DetSegBBoxCascadeInferer as CascadeInferer
 
-from _infer_common import (
+from det3d.run.inference._infer_common import (
     default_run_w,
     resolve_input_images,
     resolve_localiser_labels,
@@ -22,7 +22,6 @@ def main(args):
     inferer = CascadeInferer(
         run_w=run_w,
         run_p=args.run_p,
-        project_title=args.project,
         localiser_labels=labels,
         output=args.output,
         devices=args.gpus,
@@ -36,7 +35,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="RetinaUNet cascade inference")
     parser.add_argument("--run-w", default=None, help="FRAN or NVSEG-* localiser run name")
     parser.add_argument("--run-p", required=True, help="RetinaUNet det run name")
-    parser.add_argument("--project", default="lidca")
     parser.add_argument("--output", type=Path, required=True,
                         help="Final predictions folder; stage intermediates go under <output>/_stages/.")
     parser.add_argument("--gpus", nargs="+", type=int, default=[1])
