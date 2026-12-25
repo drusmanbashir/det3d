@@ -4,6 +4,7 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 import torch
+from det3d.geometry.nndet_boxes import from_nndet, to_nndet
 from det3d.managers.data.collate import adjust_boxes_for_pad
 from det3d.inference.lbd_pt import full_volume_bounding_box
 from det3d.inference.markups import save_inference_markups
@@ -418,12 +419,12 @@ class SaveDetOutputd(MapTransform):
         with torch.device("meta"):
             merger = BoxEnsemblerSelective(properties, params)
             grid = torch.empty(shape)
-        boxes = [member["pred_box"][:, [0, 1, 3, 4, 2, 5]] for member in members]
+        boxes = [to_nndet(member["pred_box"]) for member in members]
         scores = [member["pred_score"] for member in members]
         labels = [member["pred_label"] for member in members]
         weights = [torch.ones_like(score) for score in scores]
         fused, scores, labels = merger.process_ensemble(boxes, scores, labels, weights)
-        boxes = fused[:, [0, 1, 4, 2, 3, 5]]
+        boxes = from_nndet(fused)
         labels = labels.long()
         bbox = full_volume_bounding_box(grid)
         result = dict(source_image=image, full_meta=meta, bounding_box=bbox,
