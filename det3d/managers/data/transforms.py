@@ -8,16 +8,15 @@ import numpy as np
 import torch
 from det3d.transforms.crop_indices import monai_crop_center_to_slices
 from det3d.transforms.box_tracker import CornerTracker
-from fran.transforms.detection import patch_size_manifest_key
+from fran.transforms.detection import GenerateExtendedBoxMask
 from fran.managers.data.valid_patch_stream import _pad_tensor_to_patch_size
-from fran.utils.bbox_sidecar import extended_bbox_df_column
 from fran.preprocessing.helpers import import_h5py
 from monai.data import MetaTensor
 from monai.transforms import MapTransform, RandomizableTransform
 
 
 class LoadHDF5DetShardExtendedBBoxd(MapTransform):
-    """Load HDF5 shard paths, bbox, src_dims, and precomputed extended center boxes."""
+    """Load HDF5 shard paths and src_dims, and compute each lesion's extended center box for `patch_size`."""
 
     def __init__(
         self,
@@ -31,7 +30,7 @@ class LoadHDF5DetShardExtendedBBoxd(MapTransform):
         super().__init__(keys, allow_missing_keys)
         self.manifest_fn = Path(manifest_fn)
         self.data_folder = Path(data_folder)
-        self.patch_size_key = patch_size_manifest_key(patch_size)
+        self.center_ranges = GenerateExtendedBoxMask(keys=box_key, image_key="image", spatial_size=patch_size, whole_box=False)
         self.box_key = box_key
         self._manifest_cache = {}
 
@@ -67,8 +66,9 @@ class LoadHDF5DetShardExtendedBBoxd(MapTransform):
         with h5py.File(shard_path, "r") as h5f:
             case_grp = h5f[case_path]
             src_dims = tuple(int(v) for v in case_grp["image"].shape)
-        col = extended_bbox_df_column(self.patch_size_key)
-        center_boxes = [literal_eval(v) if isinstance(v, str) else v for v in d["df"][col]]
+        boxes = [literal_eval(v) if isinstance(v, str) else v for v in d["df"]["bbox_xyzxyz"]]
+        box_array = np.asarray(boxes, dtype=np.float32).reshape(-1, 6)
+        center_boxes = self.center_ranges.generate_fg_center_boxes_np(box_array, src_dims, whole_box=False)
         d["hdf5_shard_path"] = str(shard_path)
         d["hdf5_case_path"] = case_path
         # Volume bounds for RandCrop (Rtr runs before L2 loads pixels). Per-case HDF5 dataset shape, not plan or manifest tag.

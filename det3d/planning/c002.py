@@ -14,7 +14,7 @@ from fran.nn_compat.fit_store import FitStore
 from fran.nn_compat.gpu_memory import batch_fit_error, check_fixed_memory, check_planning_gpu, planning_budget
 from fran.nn_compat.linked_config_keys import LinkedConfigKeys
 from fran.preprocessing.dataset_details_lbd import (
-    append_center_ranges, details_shape, lbd_box_records, lbd_input_key, selected_lbd_details,
+    details_shape, lbd_box_records, lbd_input_key, selected_lbd_details,
 )
 from fran.preprocessing.plan_intensity import plan_cases
 from fran.utils.folder_names import FolderNames
@@ -237,7 +237,6 @@ def fit_plan(project, maker, plan, index, refit, *, batch_size=None):  #AI
             lambda patch, batch: planner.memory_estimate(patch, batch, row["model"]),
             settings=linked.describe(),
         )
-        append_center_ranges(lbd_folder, row["patch_size"], plan["prezoom_scale"], False)
         return
 
     def fit():
@@ -249,11 +248,7 @@ def fit_plan(project, maker, plan, index, refit, *, batch_size=None):  #AI
     if "_plan_definition" in row:
         input_key = (input_key, tuple(plan["spacing"]))
     store = FitStore(project, plan["plan_name"], maker.PIPELINE)
-    entry, fitted_now = store.fit(
-        maker.gpu_fit_row(row), fit_slot, input_key, fit, refit, index, batch_size=batch_override,
-    )
-    patch = entry["plan_train"].get("patch_size", row["patch_size"])
-    append_center_ranges(lbd_folder, patch, plan["prezoom_scale"], fitted_now)
+    store.fit(maker.gpu_fit_row(row), fit_slot, input_key, fit, refit, index, batch_size=batch_override)
 
 
 # %%

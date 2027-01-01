@@ -18,11 +18,10 @@ from det3d.managers.data.collate import (
 from det3d.managers.data.valid_patch_stream import PatchStreamDatasetDet, patch_stream_collate_fn
 from fran.preprocessing.hdf5_shards import find_hdf5_shard_folder
 from det3d.transforms.box_tracker import BOX_TRACKERS
-from fran.transforms.detection import patch_size_manifest_key
 from fran.transforms.spatialtransforms import affine_draw_kwargs
 from det3d.transforms.gpu_det import IndependentRandAffinedBox, RandMirrorBoxSyncd, ResizeWithPadOrCropBoxSyncd
 from det3d.utils.bbox_sidecar import bbox_sidecar_path, load_detection_sidecar, valid_detection_box
-from fran.utils.bbox_sidecar import extended_bbox_df_column, nbrhood_df_to_detection_records
+from fran.utils.bbox_sidecar import nbrhood_df_to_detection_records
 from fran.configs.defaults import prezoom_size
 from fran.configs.parser import ConfigMaker
 from fran.configs.helpers import is_excel_None
@@ -49,7 +48,6 @@ from monai.transforms import (
 )
 from fran.utils.folder_names import FolderNames
 from utilz.stringz import info_from_filename
-from utilz.fileio import load_json
 from det3d.managers.data.transforms import (
     LoadHDF5DetShardExtendedBBoxd,
     RandCropDetSlotd,
@@ -356,15 +354,10 @@ class DataManagerDet(DataManager):
             if str(case_id) in fg_case_ids and str(case_id) in bbox_ok
         ]
 
-    def _bbox_sidecar_ext_col(self):
-        # Final patch size, not the prezoom box: every lesion crop keeps a lesion voxel after the centre cut.
-        return extended_bbox_df_column(patch_size_manifest_key(self._patch_size()))
-
     def _load_bbox_sidecar(self, bbox_fn):
         bbox_fn = Path(bbox_fn)
         if bbox_fn.suffix == ".csv":
             columns = ["label_org", "bbox_xyzxyz", "cent"]
-            columns.append(self._bbox_sidecar_ext_col())
             if self.box_tracker_name == "hull":
                 columns.append("hull_xyz")
                 df = pd.read_csv(bbox_fn, usecols=lambda key: key in columns)
@@ -521,15 +514,12 @@ class DataManagerDetSource(DataManagerDet, DataManagerSource):
         patch_size = self._patch_size()
         affine3d = self.configs["affine3d"]
         patch_size_prezoom = prezoom_size(patch_size, affine3d)
-        manifest = load_json(self.data_folder / "manifest.json")
-        if list(patch_size) not in manifest["extended_bboxes_patch_sizes"]:
-            raise ValueError(f"{patch_size} missing from extended_bboxes_patch_sizes in {self.data_folder}")
 
         self.Ld = LoadHDF5DetShardExtendedBBoxd(
             keys=["case_id"],
             manifest_fn=str(self.hdf5_manifest_fn),
             data_folder=str(self.data_folder),
-            patch_size=patch_size,
+            patch_size=patch_size,  # final patch, not the prezoom box: every lesion crop keeps a lesion voxel after the centre cut
             box_key=bk,
         )
         self.Rtr = RandCropExtendedBBoxd(
